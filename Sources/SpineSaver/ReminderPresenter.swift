@@ -1,6 +1,14 @@
 import AppKit
+import Combine
 import SwiftUI
 import SpineSaverCore
+
+/// Borderless panels refuse key status by default, which leaves any editable
+/// field inside them unable to receive typing. Only that restriction is lifted
+/// here; the presentation path still never activates the app.
+private final class ReminderPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
 
 @MainActor
 final class ReminderPresenter {
@@ -37,6 +45,19 @@ final class ReminderPresenter {
     private var displayedContent: ContentKind?
     /// Editor state for the work reminder currently bound to the panel.
     let snoozeEditor = SnoozeEditorModel()
+    /// Watches the draft closing so the panel can hand the keyboard back.
+    private var snoozeEditorCancellable: AnyCancellable?
+
+    init() {
+        // `@Published` publishes before storing, so the transition to a closed
+        // draft arrives here while the panel is still key.
+        snoozeEditorCancellable = snoozeEditor.$isShown
+            .dropFirst()
+            .sink { [weak self] isShown in
+                guard !isShown else { return }
+                self?.releaseKeyboardIfEditorClosed()
+            }
+    }
 
     func show(scene: ReminderScene, token: WorkPromptToken) {
         present(.workReminder(scene, token))
@@ -79,7 +100,7 @@ final class ReminderPresenter {
     }
 
     private func buildPanel() {
-        let panel = NSPanel(
+        let panel = ReminderPanel(
             contentRect: NSRect(x: 0, y: 0, width: ReminderLayout.width, height: ReminderLayout.height),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -110,6 +131,7 @@ final class ReminderPresenter {
                     guard let self else { return false }
                     return self.onSnooze?(token, minutes) ?? false
                 },
+                onOpenCustom: { [weak self] in self?.openSnoozeEditor() },
                 onClose: { [weak self] in self?.dismiss() }
             )
             return NSHostingView(rootView: view)
@@ -121,6 +143,49 @@ final class ReminderPresenter {
             )
             return NSHostingView(rootView: view)
         }
+    }
+
+    /// Gives the custom snooze draft the keyboard when the user explicitly
+    /// asks for it. Becoming key is not enough on its own: the field must also
+    /// be made first responder, and only once SwiftUI has inserted it.
+    private func openSnoozeEditor() {
+        snoozeEditor.open()
+        focusSnoozeField(attempt: 0)
+    }
+
+    private func focusSnoozeField(attempt: Int) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.snoozeEditor.isShown, let panel = self.panel else { return }
+            // `makeKey()` never activates the app, so the panel takes the
+            // keyboard without pulling the user out of what they were typing in.
+            panel.makeKey()
+            if let field = self.firstEditableTextField(in: panel.contentView) {
+                panel.makeFirstResponder(field)
+            } else if attempt == 0 {
+                // The hosting view can lag one main-queue turn behind the state.
+                self.focusSnoozeField(attempt: 1)
+            }
+        }
+    }
+
+    /// Depth-first lookup of the draft field: AppKit offers no lookup by type,
+    /// and SwiftUI nests its editable field inside hosting containers.
+    private func firstEditableTextField(in view: NSView?) -> NSTextField? {
+        guard let view else { return nil }
+        if let field = view as? NSTextField, field.isEditable { return field }
+        for subview in view.subviews {
+            if let field = firstEditableTextField(in: subview) { return field }
+        }
+        return nil
+    }
+
+    /// Hands the keyboard back to the app the user came from while keeping the
+    /// reminder on screen. A panel that stayed key after the draft closed
+    /// would swallow the next keystrokes and let Return start a rest.
+    private func releaseKeyboardIfEditorClosed() {
+        guard let panel, panel.isKeyWindow else { return }
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
     }
 
     private func positionPanel() {
@@ -143,6 +208,8 @@ struct ReminderView: View {
     let onRest: () -> Void
     /// Submits a snooze for this reminder (minutes -> whether it was accepted).
     let onSnooze: (Int) -> Bool
+    /// Opens the custom draft; the panel owner takes the keyboard for it.
+    let onOpenCustom: () -> Void
     let onClose: () -> Void
 
     var body: some View {
@@ -192,7 +259,7 @@ struct ReminderView: View {
                             .keyboardShortcut(.defaultAction)
                         Button("5 分钟后提醒") { _ = onSnooze(5) }
                             .controlSize(.large)
-                        Button("自定义…", action: editor.open)
+                        Button("自定义…", action: onOpenCustom)
                             .controlSize(.large)
                         Spacer(minLength: 0)
                         Button("关闭", action: onClose)
