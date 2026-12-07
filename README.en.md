@@ -20,7 +20,7 @@ sync, no network.
   length is adjustable from 2 to 15 minutes, default 2 minutes.
 - When the cycle ends it shows one 696 x 380 pt mini panel that does not take
   input focus. You can start the break, snooze for the default 5 minutes, or
-  pick Custom and enter 1 to 20 whole minutes for this reminder only (the app
+  pick Custom and enter 1 to 60 whole minutes for this reminder only (the app
   does not remember the value). Each reminder picks one of six scenes (walk,
   stretch, drink water, restroom, look into the distance, breathe slowly);
   consecutive reminders never repeat a scene, and the randomiser can be
@@ -88,7 +88,7 @@ The current build is Apple Silicon (arm64). Intel Macs must build from source.
 Click the menu bar item to open the panel:
 
 - **Counting:** accumulated and remaining time, with pause or start break now.
-- **Due:** Start break, snooze 5 minutes (the default), or Custom for 1 to 20
+- **Due:** Start break, snooze 5 minutes (the default), or Custom for 1 to 60
   whole minutes applying to this reminder only. The menu bar panel offers the
   same three actions; the system notification channel offers only Start break
   and the default 5-minute snooze, so use the mini panel or the menu bar for a

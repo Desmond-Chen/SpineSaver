@@ -287,7 +287,7 @@ public struct BreakCycle {
     }
 
     /// Snoozes the due reminder for this cycle only, by a validated number of
-    /// whole minutes (1...20). Returns the accepted duration in seconds, or
+    /// whole minutes (1...60). Returns the accepted duration in seconds, or
     /// nil — without mutating — when the minutes are out of range or the
     /// cycle is not due.
     @discardableResult

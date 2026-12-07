@@ -6,7 +6,7 @@ public enum SettingsValidation {
     public static let restMinutesRange = 2...15
     public static let restMinutesStep = 1
     /// Single-use custom snooze window, in whole minutes (plan task 2).
-    public static let snoozeMinutesRange = 1...20
+    public static let snoozeMinutesRange = 1...60
 
     public static func clampWorkMinutes(_ value: Int) -> Int {
         min(workMinutesRange.upperBound, max(workMinutesRange.lowerBound, value))

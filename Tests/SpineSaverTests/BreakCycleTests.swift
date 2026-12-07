@@ -441,7 +441,7 @@ final class BreakCycleTests: XCTestCase {
         XCTAssertFalse(effects.contains(.reminderDue))
     }
 
-    func testCustomSnoozeOneAndTwentyMinuteBoundaries() {
+    func testCustomSnoozeOneAndSixtyMinuteBoundaries() {
         var (cycle, time) = makeCycle()
         time.advance(seconds: 45 * 60)
         XCTAssertEqual(cycle.tick(time.value, available: true), [.reminderDue])
@@ -453,16 +453,27 @@ final class BreakCycleTests: XCTestCase {
         XCTAssertEqual(cycle.tick(time.value, available: true), [.reminderDue])
         XCTAssertTrue(cycle.isDue)
 
-        var (twenty, twentyTime) = makeCycle()
-        twentyTime.advance(seconds: 45 * 60)
-        XCTAssertEqual(twenty.tick(twentyTime.value, available: true), [.reminderDue])
-        XCTAssertEqual(twenty.snooze(twentyTime.value, minutes: 20), 1200)
-        twentyTime.advance(seconds: 1199)
-        XCTAssertEqual(twenty.tick(twentyTime.value, available: true), [])
-        XCTAssertTrue(twenty.isSnoozed)
-        twentyTime.advance(seconds: 1)
-        XCTAssertEqual(twenty.tick(twentyTime.value, available: true), [.reminderDue])
-        XCTAssertTrue(twenty.isDue)
+        var (twentyOne, twentyOneTime) = makeCycle()
+        twentyOneTime.advance(seconds: 45 * 60)
+        XCTAssertEqual(twentyOne.tick(twentyOneTime.value, available: true), [.reminderDue])
+        XCTAssertEqual(twentyOne.snooze(twentyOneTime.value, minutes: 21), 1260)
+        twentyOneTime.advance(seconds: 1259)
+        XCTAssertEqual(twentyOne.tick(twentyOneTime.value, available: true), [])
+        XCTAssertTrue(twentyOne.isSnoozed)
+        twentyOneTime.advance(seconds: 1)
+        XCTAssertEqual(twentyOne.tick(twentyOneTime.value, available: true), [.reminderDue])
+        XCTAssertTrue(twentyOne.isDue)
+
+        var (sixty, sixtyTime) = makeCycle()
+        sixtyTime.advance(seconds: 45 * 60)
+        XCTAssertEqual(sixty.tick(sixtyTime.value, available: true), [.reminderDue])
+        XCTAssertEqual(sixty.snooze(sixtyTime.value, minutes: 60), 3600)
+        sixtyTime.advance(seconds: 3599)
+        XCTAssertEqual(sixty.tick(sixtyTime.value, available: true), [])
+        XCTAssertTrue(sixty.isSnoozed)
+        sixtyTime.advance(seconds: 1)
+        XCTAssertEqual(sixty.tick(sixtyTime.value, available: true), [.reminderDue])
+        XCTAssertTrue(sixty.isDue)
     }
 
     func testCustomSnoozeRejectionsDoNotMutate() {
@@ -471,7 +482,7 @@ final class BreakCycleTests: XCTestCase {
         XCTAssertEqual(cycle.tick(time.value, available: true), [.reminderDue])
         let generation = cycle.generation
         XCTAssertNil(cycle.snooze(time.value, minutes: 0))
-        XCTAssertNil(cycle.snooze(time.value, minutes: 21))
+        XCTAssertNil(cycle.snooze(time.value, minutes: 61))
         XCTAssertNil(cycle.snooze(time.value, minutes: -3))
         XCTAssertTrue(cycle.isDue)
         XCTAssertEqual(cycle.generation, generation)

@@ -246,7 +246,7 @@ struct ReminderView: View {
                             return accepted
                         }
                     )
-                    Text(editor.staleHint ?? "自定义推迟 1–20 分钟，仅对本次生效。")
+                    Text(editor.staleHint ?? "自定义推迟 1–60 分钟，仅对本次生效。")
                         .font(.caption)
                         .foregroundStyle(editor.staleHint == nil ? Color.secondary : Color.orange)
                 }

@@ -48,7 +48,7 @@ final class SnoozeEditorModel: ObservableObject {
 }
 
 /// Shared single-use custom snooze editor used by the reminder panel and the
-/// menu bar status view. Submits only whole minutes parsed into 1...20 and
+/// menu bar status view. Submits only whole minutes parsed into 1...60 and
 /// reports acceptance so the caller can explain a stale rejection. Return
 /// submits the draft; Escape and the cancel button close the draft only,
 /// never the reminder itself.
@@ -61,7 +61,7 @@ struct CustomSnoozeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                TextField("1–20", text: $editor.draft)
+                TextField("1–60", text: $editor.draft)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 70)
                     .onSubmit(submitDraft)
@@ -85,7 +85,7 @@ struct CustomSnoozeView: View {
 
     private func submitDraft() {
         guard let minutes = SettingsValidation.parseSnoozeMinutes(editor.draft) else {
-            editor.invalidMessage = "请输入 1 到 20 的整数分钟。"
+            editor.invalidMessage = "请输入 1 到 60 的整数分钟。"
             return
         }
         _ = submit(minutes)

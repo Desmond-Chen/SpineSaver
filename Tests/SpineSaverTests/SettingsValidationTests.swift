@@ -23,14 +23,14 @@ final class SettingsValidationTests: XCTestCase {
     }
 
     func testSnoozeMinutesParsing() {
-        XCTAssertEqual(SettingsValidation.snoozeMinutesRange, 1...20)
+        XCTAssertEqual(SettingsValidation.snoozeMinutesRange, 1...60)
         XCTAssertEqual(SettingsValidation.parseSnoozeMinutes(" 007\n"), 7)
         XCTAssertEqual(SettingsValidation.parseSnoozeMinutes("5"), 5)
         XCTAssertEqual(SettingsValidation.parseSnoozeMinutes("1"), 1)
-        XCTAssertEqual(SettingsValidation.parseSnoozeMinutes("20"), 20)
-        XCTAssertEqual(SettingsValidation.parseSnoozeMinutes("020"), 20)
+        XCTAssertEqual(SettingsValidation.parseSnoozeMinutes("60"), 60)
+        XCTAssertEqual(SettingsValidation.parseSnoozeMinutes("060"), 60)
         let rejected = [
-            "", " ", "\n\t", "0", "00", "21", "-1", "1.5", "1e1",
+            "", " ", "\n\t", "0", "00", "61", "061", "-1", "1.5", "1e1",
             "5分钟", "+5", "５", "1 0", String(repeating: "9", count: 400)
         ]
         for text in rejected {

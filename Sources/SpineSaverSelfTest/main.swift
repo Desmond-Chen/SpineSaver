@@ -759,7 +759,7 @@ do {
     equal(cycle.tick(time.value, available: true), [], "default snooze does not repeat")
 }
 
-// 34. Custom snooze minutes: 1 and 20 boundaries (plan task 2).
+// 34. Custom snooze minutes: 1 and 60 boundaries, plus 21 inside the range (plan task 2; 1...60).
 do {
     var (cycle, time) = makeCycle()
     time.advance(seconds: 45 * 60)
@@ -771,16 +771,27 @@ do {
     time.advance(seconds: 1)
     equal(cycle.tick(time.value, available: true), [.reminderDue], "custom one minute fires at 60s")
 
-    var (twenty, twentyTime) = makeCycle()
-    twentyTime.advance(seconds: 45 * 60)
-    equal(twenty.tick(twentyTime.value, available: true), [.reminderDue], "custom twenty setup due")
-    close(twenty.snooze(twentyTime.value, minutes: 20) ?? 0, 1200, "custom snooze twenty minutes accepted")
-    twentyTime.advance(seconds: 1199)
-    equal(twenty.tick(twentyTime.value, available: true), [], "custom twenty not due at 1199s")
-    check(twenty.isSnoozed, "custom twenty still snoozed at 1199s")
-    twentyTime.advance(seconds: 1)
-    equal(twenty.tick(twentyTime.value, available: true), [.reminderDue], "custom twenty fires at 1200s")
-    equal(twenty.tick(twentyTime.value, available: true), [], "custom twenty does not repeat")
+    var (twentyOne, twentyOneTime) = makeCycle()
+    twentyOneTime.advance(seconds: 45 * 60)
+    equal(twentyOne.tick(twentyOneTime.value, available: true), [.reminderDue], "custom twenty-one setup due")
+    equal(twentyOne.snooze(twentyOneTime.value, minutes: 21), 1260, "custom snooze twenty-one minutes accepted")
+    twentyOneTime.advance(seconds: 1259)
+    equal(twentyOne.tick(twentyOneTime.value, available: true), [], "custom twenty-one not due at 1259s")
+    check(twentyOne.isSnoozed, "custom twenty-one still snoozed at 1259s")
+    twentyOneTime.advance(seconds: 1)
+    equal(twentyOne.tick(twentyOneTime.value, available: true), [.reminderDue], "custom twenty-one fires at 1260s")
+    check(twentyOne.isDue, "custom twenty-one ends due")
+
+    var (sixty, sixtyTime) = makeCycle()
+    sixtyTime.advance(seconds: 45 * 60)
+    equal(sixty.tick(sixtyTime.value, available: true), [.reminderDue], "custom sixty setup due")
+    equal(sixty.snooze(sixtyTime.value, minutes: 60), 3600, "custom snooze sixty minutes accepted")
+    sixtyTime.advance(seconds: 3599)
+    equal(sixty.tick(sixtyTime.value, available: true), [], "custom sixty not due at 3599s")
+    check(sixty.isSnoozed, "custom sixty still snoozed at 3599s")
+    sixtyTime.advance(seconds: 1)
+    equal(sixty.tick(sixtyTime.value, available: true), [.reminderDue], "custom sixty fires at 3600s")
+    equal(sixty.tick(sixtyTime.value, available: true), [], "custom sixty does not repeat")
 }
 
 // 35. Custom snooze rejections never mutate (plan task 2).
@@ -790,7 +801,7 @@ do {
     equal(cycle.tick(time.value, available: true), [.reminderDue], "rejection setup due")
     let generation = cycle.generation
     check(cycle.snooze(time.value, minutes: 0) == nil, "custom snooze rejects zero")
-    check(cycle.snooze(time.value, minutes: 21) == nil, "custom snooze rejects twenty-one")
+    check(cycle.snooze(time.value, minutes: 61) == nil, "custom snooze rejects sixty-one")
     check(cycle.snooze(time.value, minutes: -3) == nil, "custom snooze rejects negative")
     check(cycle.isDue, "rejected custom snooze keeps phase due")
     equal(cycle.generation, generation, "rejected custom snooze keeps generation")
@@ -884,13 +895,13 @@ do {
 
 // 39. Custom snooze minute parsing (plan task 2).
 do {
-    equal(SettingsValidation.snoozeMinutesRange, 1...20, "snooze range is one to twenty")
+    equal(SettingsValidation.snoozeMinutesRange, 1...60, "snooze range is one to sixty")
     equal(SettingsValidation.parseSnoozeMinutes(" 007\n"), 7, "parse trims and leading zeros")
     equal(SettingsValidation.parseSnoozeMinutes("5"), 5, "parse five")
     equal(SettingsValidation.parseSnoozeMinutes("1"), 1, "parse one")
-    equal(SettingsValidation.parseSnoozeMinutes("20"), 20, "parse twenty")
-    equal(SettingsValidation.parseSnoozeMinutes("020"), 20, "parse leading zero twenty")
-    let rejected = ["", " ", "\n\t", "0", "00", "21", "-1", "1.5", "1e1", "5分钟", "+5", "５", "1 0", String(repeating: "9", count: 400)]
+    equal(SettingsValidation.parseSnoozeMinutes("60"), 60, "parse sixty")
+    equal(SettingsValidation.parseSnoozeMinutes("060"), 60, "parse leading zero sixty")
+    let rejected = ["", " ", "\n\t", "0", "00", "61", "061", "-1", "1.5", "1e1", "5分钟", "+5", "５", "1 0", String(repeating: "9", count: 400)]
     for text in rejected {
         check(SettingsValidation.parseSnoozeMinutes(text) == nil, "parse rejects \(text.prefix(8))")
     }
