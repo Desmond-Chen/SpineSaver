@@ -73,7 +73,10 @@ final class WorkspaceActivityMonitor {
         setAvailable(sessionActive && !sleeping && !displaysAsleep)
     }
 
-    private func setAvailable(_ value: Bool) {
+    /// The one availability transition. Display sleep and wake, session
+    /// switch and system sleep all land here; the QA entries drive this same
+    /// path instead of poking `onChange`.
+    func setAvailable(_ value: Bool) {
         guard isAvailable != value else { return }
         isAvailable = value
         onChange?(value)

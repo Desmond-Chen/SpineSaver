@@ -30,6 +30,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var historyController = HistoryWindowController(model: model)
 
     override init() {
+        HeadlessQAEntries.runIfRequested()
         let activity = WorkspaceActivityMonitor()
         let presenter = ReminderPresenter()
         model = AppModel(activity: activity, presenter: presenter)

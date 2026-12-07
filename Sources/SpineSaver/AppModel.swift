@@ -24,7 +24,7 @@ final class AppModel: ObservableObject {
     private let activity: WorkspaceActivityMonitor
     private let notifications: NotificationManager
     private var scenePicker: ReminderScenePicker
-    private let presenter: ReminderPresenter
+    private let presenter: ReminderPresenting
     private var timer: Timer?
     private var screenTimeLedger: ScreenTimeLedger
     private var lastPersistedMinute = -1
@@ -34,13 +34,16 @@ final class AppModel: ObservableObject {
     private var resumeNotificationAuthorizationID: Int?
     private var resumeNotificationDelivered = false
     private var reminderStyleRevision = 0
+    private var pauseEndedGate = PauseEndedPromptGate()
+    private var pauseEndedPanelVisible = false
+    private var pauseEndedAuthorizationID: Int?
 
     init(
         time: TimeProvider = SystemTimeProvider(),
         store: PreferencesStoring? = nil,
         activity: WorkspaceActivityMonitor,
         notifications: NotificationManager = NotificationManager(),
-        presenter: ReminderPresenter
+        presenter: ReminderPresenting
     ) {
         self.time = time
         let resolvedStore: PreferencesStoring
@@ -70,8 +73,11 @@ final class AppModel: ObservableObject {
         if let offscreen = QAEnvironment.offscreenSeconds { config.offscreenResetThreshold = offscreen }
         if let rest = QAEnvironment.restSeconds { config.suggestedRestDuration = rest }
 
+        // Restore order: forced counting, a rest snapshot, a still-future hold
+        // deadline on the paused cycle, then ordinary usage.
         if QAEnvironment.startCounting {
             self.cycle = BreakCycle(config: config, reading: reading, available: activity.isAvailable)
+            resolvedStore.clearHoldDeadline()
         } else if let snapshot = resolvedStore.loadRestSnapshot() {
             self.pendingRestAbandonment = snapshot.abandonment(at: reading.date)
             // The snapshot's previousUsed is the authoritative usage at rest start;
@@ -84,6 +90,18 @@ final class AppModel: ObservableObject {
                 available: activity.isAvailable
             )
             resolvedStore.clearRestSnapshot()
+            resolvedStore.clearHoldDeadline()
+        } else if let storedDeadline = resolvedStore.loadHoldDeadline() {
+            self.cycle = BreakCycle(
+                restoring: config,
+                used: resolvedStore.loadUsage() ?? 0,
+                holdDeadline: storedDeadline,
+                reading: reading,
+                available: activity.isAvailable
+            )
+            // An already-past deadline stays an ordinary pause. A relaunch never
+            // records a pause-ended opportunity and never catches up.
+            if self.cycle.holdDeadline == nil { resolvedStore.clearHoldDeadline() }
         } else if let saved = resolvedStore.loadUsage() {
             self.cycle = BreakCycle(
                 restoring: config,
@@ -91,12 +109,14 @@ final class AppModel: ObservableObject {
                 reading: reading,
                 available: activity.isAvailable
             )
+            resolvedStore.clearHoldDeadline()
         } else {
             self.cycle = BreakCycle(
                 config: config,
                 reading: reading,
                 available: activity.isAvailable
             )
+            resolvedStore.clearHoldDeadline()
         }
         self.settings.launchAtLogin = Self.launchAtLoginIsEnabled
     }
@@ -128,15 +148,23 @@ final class AppModel: ObservableObject {
                 opportunityID: token.opportunityID
             )
         }
+        presenter.onPauseEndedStart = { [weak self] token in
+            self?.resumeFromPauseEnded(
+                sessionID: token.sessionID,
+                generation: token.generation,
+                opportunityID: token.opportunityID
+            )
+        }
+        presenter.onPauseEndedStay = { [weak self] token in
+            self?.stayPausedFromPauseEnded(
+                sessionID: token.sessionID,
+                generation: token.generation,
+                opportunityID: token.opportunityID
+            )
+        }
         notifications.onAction = { [weak self] action in
             Task { @MainActor in
                 guard let self else { return }
-                if case .resume(let session, let generation, let opportunityID) = action {
-                    guard let id = Int(opportunityID), id > 0,
-                          String(id) == opportunityID else { return }
-                    self.resumeFromPrompt(sessionID: session, generation: generation, opportunityID: id)
-                    return
-                }
                 // Work-notification rest/snooze identity is validated after
                 // the settle tick, inside the actions below: a notification
                 // must not act on the pre-settle generation.
@@ -148,8 +176,15 @@ final class AppModel: ObservableObject {
                         minutes: minutes,
                         sourceToken: .init(sessionID: session, generation: generation)
                     )
-                case .resume:
-                    return
+                case .resume(let session, let generation, let opportunityID):
+                    guard let id = Self.strictOpportunityID(opportunityID) else { return }
+                    self.resumeFromPrompt(sessionID: session, generation: generation, opportunityID: id)
+                case .pauseEndedContinue(let session, let generation, let opportunityID):
+                    guard let id = Self.strictOpportunityID(opportunityID) else { return }
+                    self.resumeFromPauseEnded(sessionID: session, generation: generation, opportunityID: id)
+                case .pauseEndedStay(let session, let generation, let opportunityID):
+                    guard let id = Self.strictOpportunityID(opportunityID) else { return }
+                    self.stayPausedFromPauseEnded(sessionID: session, generation: generation, opportunityID: id)
                 }
             }
         }
@@ -176,20 +211,24 @@ final class AppModel: ObservableObject {
     }
 
     var menuLabel: String {
-        MenuBarText.label(
+        let reading = time.reading()
+        return MenuBarText.label(
             phase: cycle.phase,
             percent: cycle.percent,
-            restRemaining: cycle.restRemaining(reading: time.reading()),
-            awaitingNextCycle: cycle.awaitingNextCycle
+            restRemaining: cycle.restRemaining(reading: reading),
+            awaitingNextCycle: cycle.awaitingNextCycle,
+            holdRemaining: cycle.holdRemaining(reading: reading)
         )
     }
 
     var menuAccessibilityLabel: String {
-        MenuBarText.accessibilityLabel(
+        let reading = time.reading()
+        return MenuBarText.accessibilityLabel(
             phase: cycle.phase,
             percent: cycle.percent,
-            restRemaining: cycle.restRemaining(reading: time.reading()),
-            awaitingNextCycle: cycle.awaitingNextCycle
+            restRemaining: cycle.restRemaining(reading: reading),
+            awaitingNextCycle: cycle.awaitingNextCycle,
+            holdRemaining: cycle.holdRemaining(reading: reading)
         )
     }
     var percent: Int { cycle.percent }
@@ -201,6 +240,13 @@ final class AppModel: ObservableObject {
     var workPromptToken: ReminderPresenter.WorkPromptToken {
         .init(sessionID: sessionID, generation: cycle.generation)
     }
+
+    /// Seconds left on the timed pause by wall clock; nil for an ordinary pause.
+    var holdRemaining: TimeInterval? { cycle.holdRemaining(reading: time.reading()) }
+    var hasTimedPause: Bool { cycle.holdDeadline != nil }
+    var pauseEndedOpportunity: PauseEndedPromptGate.State { pauseEndedGate.state }
+    var hasArmedTimer: Bool { timer != nil }
+    var armedTimerFireDate: Date? { timer?.fireDate }
 
     var statusTitle: String {
         switch cycle.phase {
@@ -303,7 +349,7 @@ final class AppModel: ObservableObject {
     func resume() {
         mutateCycle { cycle, reading in
             clearResumePrompt()
-            cycle.resume(reading)
+            resumeCycle(&cycle, reading: reading)
         }
     }
 
@@ -336,6 +382,36 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    /// Starts or replaces a timed pause. A resting cycle or minutes outside
+    /// 1...180 change nothing. An accepted hold writes the settled usage and
+    /// the deadline to the store in this turn, not on the minute throttle,
+    /// and records no history event.
+    @discardableResult
+    func startTimedPause(minutes: Int) -> Bool {
+        var deadline: Date?
+        mutateCycle { cycle, reading in
+            deadline = cycle.startTimedPause(reading, minutes: minutes)
+        }
+        guard let deadline else { return false }
+        persistUsage(force: true)
+        store.saveHoldDeadline(deadline)
+        presenter.dismiss()
+        notifications.holdStarted()
+        return true
+    }
+
+    /// `保持暂停` and `改为一直暂停`: stay paused with no countdown and no
+    /// prompt. The stored deadline goes in the same turn, or a later relaunch
+    /// would restore the countdown.
+    func cancelTimedPause() {
+        guard cycle.holdDeadline != nil else { return }
+        mutateCycle { cycle, _ in
+            cycle.clearTimedPause()
+            endStoredHold()
+        }
+        clearPauseEndedPrompt()
+    }
+
     func setWorkMinutes(_ minutes: Int) {
         let clamped = SettingsValidation.clampWorkMinutes(minutes)
         guard clamped != settings.workMinutes else { return }
@@ -346,6 +422,7 @@ final class AppModel: ObservableObject {
         let effects = copy.updateConfiguration(settings.cycleConfiguration)
         cycle = copy
         handle(effects)
+        if cycle.holdDeadline != nil { persistUsage(force: true) }
         presentPendingResumeIfNeeded()
         tick()
     }
@@ -360,6 +437,7 @@ final class AppModel: ObservableObject {
         let effects = copy.updateConfiguration(settings.cycleConfiguration)
         cycle = copy
         handle(effects)
+        if cycle.holdDeadline != nil { persistUsage(force: true) }
         presentPendingResumeIfNeeded()
         tick()
     }
@@ -382,7 +460,13 @@ final class AppModel: ObservableObject {
             if resumePanelVisible { presenter.dismiss() }
             resumePanelVisible = false
         }
-        guard style == .systemNotification else { return }
+        if case .claimed(let id) = pauseEndedGate.state {
+            pauseEndedGate.close(id)
+            if pauseEndedPanelVisible { presenter.dismiss() }
+            pauseEndedPanelVisible = false
+        }
+        // A hold never asks for authorization and never presents a prompt.
+        guard style == .systemNotification, cycle.holdDeadline == nil else { return }
 
         Task { [weak self] in
             guard let self else { return }
@@ -455,7 +539,7 @@ final class AppModel: ObservableObject {
         // Defer work reminders until the action has either changed the settled
         // generation or been rejected. Every accepted cycle mutation advances
         // generation; a rejected stale action must not consume a due reminder.
-        let settleEffects = copy.tick(reading, available: activity.isAvailable)
+        let settleEffects = settle(&copy, reading: reading)
         let settledGeneration = copy.generation
         handleSettleEffects(settleEffects)
         body(&copy, reading)
@@ -466,6 +550,7 @@ final class AppModel: ObservableObject {
         if settleEffects.contains(.restAutoCompleted) {
             persistUsage(force: true)
         }
+        presentPendingPauseEndedIfNeeded()
         presentPendingResumeIfNeeded()
         tick()
     }
@@ -473,9 +558,10 @@ final class AppModel: ObservableObject {
     private func tick() {
         let reading = time.reading()
         var copy = cycle
-        let effects = copy.tick(reading, available: activity.isAvailable)
+        let effects = settle(&copy, reading: reading)
         cycle = copy
         handle(effects)
+        presentPendingPauseEndedIfNeeded()
         presentPendingResumeIfNeeded()
         recordScreenTime(screenTimeLedger.tick(
             reading, available: activity.isAvailable, isCounting: copy.isObservedWorkEligible
@@ -520,7 +606,7 @@ final class AppModel: ObservableObject {
                 sessionID: sessionID, generation: generation, opportunityID: opportunityID, cycle: cycle
             ) else { return }
             clearResumePrompt()
-            cycle.resume(reading)
+            resumeCycle(&cycle, reading: reading)
         }
     }
 
@@ -625,6 +711,157 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func resumeFromPauseEnded(sessionID: String, generation: Int, opportunityID: Int) {
+        mutateCycle { cycle, reading in
+            guard isCurrentPauseEndedPrompt(
+                sessionID: sessionID, generation: generation, opportunityID: opportunityID, cycle: cycle
+            ) else { return }
+            clearPauseEndedPrompt()
+            resumeCycle(&cycle, reading: reading)
+        }
+    }
+
+    private func stayPausedFromPauseEnded(sessionID: String, generation: Int, opportunityID: Int) {
+        mutateCycle { cycle, _ in
+            guard isCurrentPauseEndedPrompt(
+                sessionID: sessionID, generation: generation, opportunityID: opportunityID, cycle: cycle
+            ) else { return }
+            pauseEndedGate.close(opportunityID)
+            if pauseEndedPanelVisible { presenter.dismiss() }
+            pauseEndedPanelVisible = false
+        }
+        cancelTimedPause()
+    }
+
+    private func isCurrentPauseEndedPrompt(
+        sessionID: String, generation: Int, opportunityID: Int, cycle: BreakCycle
+    ) -> Bool {
+        CycleToken.matches(
+            sessionID: sessionID, generation: generation,
+            currentSessionID: self.sessionID, currentGeneration: cycle.generation
+        ) && cycle.isPaused && cycle.holdDeadline == nil && pauseEndedGate.isClaimed(opportunityID)
+    }
+
+    private func clearPauseEndedPrompt() {
+        if pauseEndedPanelVisible { presenter.dismiss() }
+        pauseEndedGate.clear()
+        pauseEndedPanelVisible = false
+        pauseEndedAuthorizationID = nil
+    }
+
+    /// A pause-ended opportunity shows only while the cycle is an ordinary
+    /// pause and the screen is available. Offscreen hides the panel and keeps
+    /// the opportunity; the return shows the same id with a fresh token.
+    private func presentPendingPauseEndedIfNeeded() {
+        guard cycle.isPaused, !cycle.awaitingNextCycle, cycle.holdDeadline == nil else {
+            clearPauseEndedPrompt()
+            return
+        }
+        guard activity.isAvailable else {
+            if pauseEndedPanelVisible {
+                presenter.dismiss()
+                pauseEndedPanelVisible = false
+            }
+            return
+        }
+        let opportunityID: Int
+        if let claimed = pauseEndedGate.claim(available: activity.isAvailable) {
+            opportunityID = claimed
+        } else if case .claimed(let id) = pauseEndedGate.state {
+            opportunityID = id
+        } else {
+            return
+        }
+
+        switch settings.reminderStyle {
+        case .miniPanel:
+            let token = ReminderPresenter.PauseEndedPromptToken(
+                sessionID: sessionID, generation: cycle.generation, opportunityID: opportunityID
+            )
+            if pauseEndedPanelVisible {
+                presenter.updatePauseEndedToken(token)
+            } else {
+                presenter.showPauseEnded(token: token)
+                pauseEndedPanelVisible = true
+            }
+        case .systemNotification:
+            submitPauseEndedNotification(opportunityID: opportunityID)
+        }
+    }
+
+    /// One authorization check per opportunity. The book refuses a second
+    /// submit for the same id, so a screen return or a channel switch adds
+    /// nothing. Unauthorized closes the opportunity; there is no fallback to
+    /// the mini panel.
+    private func submitPauseEndedNotification(opportunityID: Int) {
+        guard pauseEndedAuthorizationID == nil else { return }
+        pauseEndedAuthorizationID = opportunityID
+        Task { [weak self] in
+            guard let self else { return }
+            let status = await self.notifications.authorizationStatus()
+            guard self.pauseEndedAuthorizationID == opportunityID else { return }
+            self.pauseEndedAuthorizationID = nil
+            guard self.pauseEndedGate.isClaimed(opportunityID),
+                  self.cycle.isPaused, self.cycle.holdDeadline == nil,
+                  self.settings.reminderStyle == .systemNotification else { return }
+            let authorized: Bool
+            switch status {
+            case .authorized, .provisional, .ephemeral:
+                authorized = true
+            case .notDetermined:
+                authorized = await self.notifications.requestAuthorization()
+            default:
+                authorized = false
+            }
+            guard authorized else {
+                self.pauseEndedGate.close(opportunityID)
+                self.reminderChannelWarning = "系统通知未授权或已关闭。可以从菜单栏继续计时。"
+                return
+            }
+            guard self.pauseEndedGate.isClaimed(opportunityID), self.cycle.isPaused,
+                  self.activity.isAvailable,
+                  self.settings.reminderStyle == .systemNotification else { return }
+            self.notifications.deliverPauseEnded(
+                sessionID: self.sessionID,
+                generation: self.cycle.generation,
+                opportunityID: String(opportunityID)
+            )
+        }
+    }
+
+    /// The settle tick every path runs, plus the hold rule: the first callback
+    /// at or after the deadline records one pause-ended opportunity, drops the
+    /// stored deadline and stays paused.
+    private func settle(_ cycle: inout BreakCycle, reading: ClockReading) -> [BreakEffect] {
+        let effects = cycle.tick(reading, available: activity.isAvailable)
+        if cycle.expireTimedPause(reading) {
+            endStoredHold()
+            pauseEndedGate.recordExpiry()
+        }
+        return effects
+    }
+
+    /// Every path that drops a live deadline calls this, so the stored key and
+    /// the notification book follow the cycle in the same turn.
+    private func endStoredHold() {
+        store.clearHoldDeadline()
+        notifications.holdEnded()
+    }
+
+    /// The one continue path. resume() drops a live deadline, so the stored
+    /// key and the notification book follow in the same turn.
+    private func resumeCycle(_ cycle: inout BreakCycle, reading: ClockReading) {
+        if cycle.holdDeadline != nil { endStoredHold() }
+        cycle.resume(reading)
+    }
+
+    /// A prompt action's opportunity id must be the canonical decimal form of
+    /// a positive integer.
+    private static func strictOpportunityID(_ raw: String) -> Int? {
+        guard let id = Int(raw), id > 0, String(id) == raw else { return nil }
+        return id
+    }
+
     private func nextReminderScene() -> ReminderScene {
         if let forced = QAEnvironment.reminderScene {
             scenePicker.remember(forced)
@@ -727,7 +964,12 @@ final class AppModel: ObservableObject {
         timer = nil
         guard activity.isAvailable else { return }
         let cycleDelay = cycle.nextWake(after: time.reading())
-        let delay = cycle.isObservedWorkEligible ? min(cycleDelay ?? 60, 60) : cycleDelay
+        // Observed work heartbeats at most once a minute. A timed pause's
+        // visible countdown refreshes at most once a second; offscreen the
+        // guard above leaves nothing armed.
+        let delay = cycle.isObservedWorkEligible
+            ? min(cycleDelay ?? 60, 60)
+            : cycleDelay.map { min($0, 1.0) }
         guard let delay else { return }
         let generation = cycle.generation
         let timer = Timer(timeInterval: max(0.5, delay), repeats: false) { [weak self] _ in
@@ -765,6 +1007,9 @@ enum QAEnvironment {
     static var openSettings: Bool { env["SPINESAVER_QA_OPEN_SETTINGS"] == "1" }
     static var openHistory: Bool { env["SPINESAVER_QA_OPEN_HISTORY"] == "1" }
     static var showReminder: Bool { env["SPINESAVER_QA_SHOW_REMINDER"] == "1" }
+    static var fakeNotifications: Bool { env["SPINESAVER_QA_FAKE_NOTIFICATIONS"] == "1" }
+    static var offscreenHold: Bool { env["SPINESAVER_QA_OFFSCREEN_HOLD"] == "1" }
+    static var pastHold: Bool { env["SPINESAVER_QA_PAST_HOLD"] == "1" }
     static var historyRange: HistoryRange? {
         guard let raw = env["SPINESAVER_QA_HISTORY_RANGE"] else { return nil }
         return HistoryRange(rawValue: raw)

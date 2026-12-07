@@ -49,10 +49,13 @@ protocol PreferencesStoring: AnyObject {
     func clearRestSnapshot()
     func loadLastReminderSceneID() -> SceneID?
     func saveLastReminderSceneID(_ id: SceneID?)
+    func loadHoldDeadline() -> Date?
+    func saveHoldDeadline(_ deadline: Date)
+    func clearHoldDeadline()
 }
 
 final class PreferencesStore: PreferencesStoring {
-    private enum Key {
+    enum Key {
         static let workMinutes = "spinesaver.workMinutes"
         static let restMinutes = "spinesaver.restMinutes"
         static let reminderStyle = "spinesaver.reminderStyle"
@@ -62,6 +65,7 @@ final class PreferencesStore: PreferencesStoring {
         static let usedSeconds = "spinesaver.usedSeconds"
         static let hasUsage = "spinesaver.hasUsage"
         static let restSnapshot = "spinesaver.restSnapshot"
+        static let holdDeadline = "spinesaver.holdDeadline"
     }
 
     private let defaults: UserDefaults
@@ -135,5 +139,21 @@ final class PreferencesStore: PreferencesStoring {
         } else {
             defaults.removeObject(forKey: Key.lastReminderSceneID)
         }
+    }
+
+    /// The timed-pause deadline as seconds since 1970. Anything that is not a
+    /// finite number reads as absent, so the caller clears it like a past value.
+    func loadHoldDeadline() -> Date? {
+        guard let number = defaults.object(forKey: Key.holdDeadline) as? NSNumber,
+              number.doubleValue.isFinite else { return nil }
+        return Date(timeIntervalSince1970: number.doubleValue)
+    }
+
+    func saveHoldDeadline(_ deadline: Date) {
+        defaults.set(deadline.timeIntervalSince1970, forKey: Key.holdDeadline)
+    }
+
+    func clearHoldDeadline() {
+        defaults.removeObject(forKey: Key.holdDeadline)
     }
 }

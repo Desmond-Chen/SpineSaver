@@ -7,6 +7,8 @@ public enum SettingsValidation {
     public static let restMinutesStep = 1
     /// Single-use custom snooze window, in whole minutes (plan task 2).
     public static let snoozeMinutesRange = 1...60
+    /// Single-use timed-pause window, in whole minutes (plan todo 3).
+    public static let timedPauseMinutesRange = 1...180
 
     public static func clampWorkMinutes(_ value: Int) -> Int {
         min(workMinutesRange.upperBound, max(workMinutesRange.lowerBound, value))
@@ -38,11 +40,21 @@ public enum SettingsValidation {
     /// range, signs, decimal points, exponents, units, full-width digits,
     /// internal whitespace or an integer too large for Int — returns nil.
     public static func parseSnoozeMinutes(_ text: String) -> Int? {
+        parseWholeMinutes(text, in: snoozeMinutesRange)
+    }
+
+    /// Parses a single-use timed-pause duration with the snooze rules, within
+    /// `timedPauseMinutesRange`.
+    public static func parseTimedPauseMinutes(_ text: String) -> Int? {
+        parseWholeMinutes(text, in: timedPauseMinutesRange)
+    }
+
+    private static func parseWholeMinutes(_ text: String, in range: ClosedRange<Int>) -> Int? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               trimmed.allSatisfy({ $0.isASCII && $0.isNumber }),
               let minutes = Int(trimmed),
-              snoozeMinutesRange.contains(minutes) else { return nil }
+              range.contains(minutes) else { return nil }
         return minutes
     }
 }

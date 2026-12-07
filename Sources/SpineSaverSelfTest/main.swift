@@ -19,6 +19,16 @@ private final class ManualTime: TimeProvider {
     func advanceContinuous(_ seconds: TimeInterval) {
         value.continuous += seconds
     }
+    /// Awake machine: awake, continuous and the wall clock all move together.
+    func advanceAwake(seconds: TimeInterval) {
+        advance(seconds: seconds)
+        value.date += seconds
+    }
+    /// Sleeping machine: continuous and the wall clock move, awake does not.
+    func advanceAsleep(seconds: TimeInterval) {
+        advanceContinuous(seconds)
+        value.date += seconds
+    }
 }
 
 private var failures = 0
@@ -1011,6 +1021,333 @@ do {
                   "read failure never resolves to normal empty (hasSnapshot \(hasSnapshot), \(eventCount) events) — got \(state)")
         }
     }
+}
+
+// 44. Timed pause: a wall-clock deadline on the paused cycle (plan todo 3).
+do {
+    equal(SettingsValidation.timedPauseMinutesRange, 1...180, "timed pause range is one to one hundred eighty")
+    equal(SettingsValidation.parseTimedPauseMinutes(" 0180\n"), 180, "timed pause parse trims and leading zeros")
+    equal(SettingsValidation.parseTimedPauseMinutes("1"), 1, "timed pause parse one")
+    equal(SettingsValidation.parseTimedPauseMinutes("90"), 90, "timed pause parse ninety")
+    equal(SettingsValidation.parseTimedPauseMinutes("180"), 180, "timed pause parse one hundred eighty")
+    for text in ["", " ", "0", "181", "-1", "+5", "1.5", "1e2", "15分钟", "１", "1 0", String(repeating: "9", count: 400)] {
+        check(SettingsValidation.parseTimedPauseMinutes(text) == nil, "timed pause parse rejects \(text.prefix(8))")
+    }
+}
+do {
+    var (cycle, time) = makeCycle()
+    time.advanceAwake(seconds: 10 * 60)
+    _ = cycle.tick(time.value, available: true)
+    let generation = cycle.generation
+    let deadline = time.value.date.addingTimeInterval(30 * 60)
+    equal(cycle.startTimedPause(time.value, minutes: 30), deadline, "timed pause returns the wall-clock deadline")
+    check(cycle.isPaused && !cycle.awaitingNextCycle, "timed pause is the paused phase, not a new phase")
+    equal(cycle.holdDeadline, deadline, "timed pause stores the deadline")
+    equal(cycle.generation, generation + 1, "timed pause advances generation once")
+    close(cycle.used, 10 * 60, "timed pause keeps usage")
+    time.advanceAsleep(seconds: 10 * 60)
+    equal(cycle.tick(time.value, available: true), [], "hold ticks without effects across machine sleep")
+    close(cycle.used, 10 * 60, "hold adds no work time")
+    check(cycle.isPaused, "hold stays paused")
+    close(cycle.holdRemaining(reading: time.value) ?? -1, 20 * 60, "hold remaining follows the wall clock")
+    time.advanceAwake(seconds: 20 * 60 + 1)
+    check(cycle.expireTimedPause(time.value), "hold expires once the date passes the deadline")
+    check(cycle.holdDeadline == nil, "expiry clears the deadline")
+    check(cycle.isPaused && !cycle.awaitingNextCycle, "expiry stays paused and does not await the next cycle")
+    equal(cycle.generation, generation + 2, "expiry advances generation once")
+    check(!cycle.expireTimedPause(time.value), "repeated expiry returns false")
+    equal(cycle.generation, generation + 2, "repeated expiry keeps generation")
+    equal(cycle.tick(time.value, available: true), [], "expired hold emits no reminder")
+    close(cycle.used, 10 * 60, "expired hold keeps usage")
+    check(cycle.nextWake(after: time.value) == nil, "expired hold has no wake")
+    check(cycle.holdRemaining(reading: time.value) == nil, "expired hold has no remaining time")
+    equal(MenuBarText.label(phase: cycle.phase, percent: cycle.percent, restRemaining: 0, awaitingNextCycle: cycle.awaitingNextCycle, holdRemaining: cycle.holdRemaining(reading: time.value)), "⏸", "expired hold menu label is the bare pause glyph")
+    cycle.resume(time.value)
+    check(cycle.isCounting, "continue after expiry counts")
+}
+do {
+    let time = ManualTime()
+    var cycle = BreakCycle(reading: time.value)
+    _ = cycle.startTimedPause(time.value, minutes: 180)
+    func label() -> String {
+        MenuBarText.label(phase: cycle.phase, percent: cycle.percent, restRemaining: 0, awaitingNextCycle: cycle.awaitingNextCycle, holdRemaining: cycle.holdRemaining(reading: time.value))
+    }
+    equal(label(), "⏸ 180:00", "menu label at the start of a 180-minute hold")
+    equal(MenuBarText.accessibilityLabel(phase: cycle.phase, percent: cycle.percent, restRemaining: 0, awaitingNextCycle: false, holdRemaining: cycle.holdRemaining(reading: time.value)), "SpineSaver 暂停倒计时中，剩余 180 分 0 秒", "accessibility label at the start of a 180-minute hold")
+    time.value.date += 1
+    equal(label(), "⏸ 179:59", "menu label one second into the hold")
+    time.value.date += 180 * 60
+    check(cycle.expireTimedPause(time.value), "180-minute hold expires by date alone")
+    equal(label(), "⏸", "menu label after expiry is the bare pause glyph")
+}
+do {
+    var (resting, time) = makeCycle()
+    resting.startRest(time.value)
+    let restingGeneration = resting.generation
+    check(resting.startTimedPause(time.value, minutes: 15) == nil, "resting cycle rejects timed pause")
+    check(resting.isResting && resting.generation == restingGeneration, "rejected timed pause keeps resting and generation")
+    for minutes in [0, 181, -5] {
+        check(resting.startTimedPause(time.value, minutes: minutes) == nil, "timed pause rejects \(minutes) minutes")
+    }
+    var (counting, countingTime) = makeCycle()
+    countingTime.advanceAwake(seconds: 5 * 60)
+    _ = counting.tick(countingTime.value, available: true)
+    let generation = counting.generation
+    check(counting.startTimedPause(countingTime.value, minutes: 0) == nil, "counting cycle rejects zero minutes")
+    check(counting.startTimedPause(countingTime.value, minutes: 181) == nil, "counting cycle rejects 181 minutes")
+    check(counting.isCounting && counting.generation == generation && counting.holdDeadline == nil, "rejected minutes leave the cycle unchanged")
+    close(counting.used, 5 * 60, "rejected minutes keep usage")
+}
+do {
+    var (cycle, time) = makeCycle()
+    _ = cycle.startTimedPause(time.value, minutes: 15)
+    let generation = cycle.generation
+    let deadline = cycle.holdDeadline
+    cycle.startRest(time.value)
+    check(!cycle.isResting, "active hold rejects startRest")
+    equal(cycle.holdDeadline, deadline, "rejected startRest keeps the deadline")
+    equal(cycle.generation, generation, "rejected startRest keeps generation")
+    check(cycle.isPaused, "rejected startRest keeps the hold paused")
+    time.value.date += 16 * 60
+    check(cycle.expireTimedPause(time.value), "hold expires before rest")
+    cycle.startRest(time.value)
+    check(cycle.isResting, "post-expiry startRest is accepted")
+    check(cycle.holdDeadline == nil, "rest after expiry carries no deadline")
+}
+do {
+    var (cycle, time) = makeCycle()
+    let first = cycle.startTimedPause(time.value, minutes: 15)
+    time.advanceAwake(seconds: 300)
+    let generation = cycle.generation
+    let second = cycle.startTimedPause(time.value, minutes: 60)
+    equal(second, time.value.date.addingTimeInterval(60 * 60), "replacement recomputes the deadline from the confirm instant")
+    check(first != second, "replacement moves the deadline")
+    equal(cycle.generation, generation + 1, "replacement advances generation once")
+    equal(cycle.holdDeadline, second, "replacement stores the new deadline")
+
+    var (due, dueTime) = makeCycle()
+    dueTime.advanceAwake(seconds: 45 * 60)
+    _ = due.tick(dueTime.value, available: true)
+    check(due.isDue, "replacement setup due")
+    check(due.startTimedPause(dueTime.value, minutes: 5) != nil, "due cycle accepts a timed pause")
+    check(due.isPaused, "timed pause from due is paused")
+    equal(due.tick(dueTime.value, available: true), [], "timed pause from due emits no reminder")
+
+    var (snoozed, snoozeTime) = makeCycle()
+    snoozeTime.advanceAwake(seconds: 45 * 60)
+    _ = snoozed.tick(snoozeTime.value, available: true)
+    _ = snoozed.snooze(snoozeTime.value, minutes: 5)
+    check(snoozed.isSnoozed, "replacement setup snoozed")
+    check(snoozed.startTimedPause(snoozeTime.value, minutes: 5) != nil, "snoozed cycle accepts a timed pause")
+    check(snoozed.isPaused, "timed pause from snoozed is paused")
+    snoozeTime.advanceAwake(seconds: 10 * 60)
+    equal(snoozed.tick(snoozeTime.value, available: true), [], "timed pause from snoozed drops the snooze instead of re-reminding")
+
+    var (waiting, waitingTime) = makeCycle()
+    waiting.startRest(waitingTime.value)
+    waitingTime.advanceAwake(seconds: 2 * 60)
+    _ = waiting.tick(waitingTime.value, available: true)
+    check(waiting.awaitingNextCycle, "replacement setup awaiting next cycle")
+    check(waiting.startTimedPause(waitingTime.value, minutes: 15) != nil, "awaiting cycle accepts a timed pause")
+    check(waiting.isPaused && !waiting.awaitingNextCycle, "timed pause from awaiting clears the waiting state")
+}
+do {
+    var (cycle, time) = makeCycle()
+    _ = cycle.startTimedPause(time.value, minutes: 15)
+    let generation = cycle.generation
+    cycle.clearTimedPause()
+    check(cycle.holdDeadline == nil, "cancel clears the deadline")
+    equal(cycle.generation, generation + 1, "cancel advances generation once")
+    check(cycle.isPaused, "cancel stays paused")
+    check(cycle.nextWake(after: time.value) == nil, "cancel leaves no wake")
+    equal(MenuBarText.label(phase: cycle.phase, percent: cycle.percent, restRemaining: 0, awaitingNextCycle: cycle.awaitingNextCycle, holdRemaining: cycle.holdRemaining(reading: time.value)), "⏸", "cancelled hold menu label is the bare pause glyph")
+    cycle.clearTimedPause()
+    equal(cycle.generation, generation + 1, "repeated cancel is a no-op")
+}
+do {
+    let time = ManualTime()
+    let deadline = time.value.date.addingTimeInterval(300)
+    var restored = BreakCycle(restoring: .standard, used: 600, holdDeadline: deadline, reading: time.value)
+    check(restored.isPaused && restored.holdDeadline == deadline, "future deadline restores on the paused cycle")
+    close(restored.used, 600, "restored hold keeps usage")
+    close(restored.nextWake(after: time.value) ?? -1, 300, "restored hold wakes at its deadline")
+    time.value.date += 301
+    check(restored.expireTimedPause(time.value), "restored hold expires in process")
+    let past = BreakCycle(restoring: .standard, used: 600, holdDeadline: Date(timeIntervalSince1970: -3600), reading: time.value)
+    check(past.isPaused && past.holdDeadline == nil, "past deadline restores as an ordinary pause")
+    close(past.used, 600, "past deadline keeps usage")
+    check(past.nextWake(after: time.value) == nil, "past deadline leaves no wake")
+}
+do {
+    var (cycle, time) = makeCycle(interval: 15 * 60)
+    time.advanceAwake(seconds: 14 * 60)
+    _ = cycle.tick(time.value, available: true)
+    _ = cycle.startTimedPause(time.value, minutes: 30)
+    cycle.resume(time.value)
+    check(cycle.isCounting && cycle.holdDeadline == nil, "continue clears the deadline")
+    time.advanceAwake(seconds: 60)
+    equal(cycle.tick(time.value, available: true), [.reminderDue], "continue allows the later work reminder")
+}
+do {
+    var (cycle, time) = makeCycle()
+    time.advanceAwake(seconds: 20 * 60)
+    _ = cycle.tick(time.value, available: true)
+    let deadline = cycle.startTimedPause(time.value, minutes: 30)
+    var shorter = cycle.config
+    shorter.workInterval = 15 * 60
+    equal(cycle.updateConfiguration(shorter), [], "settings change during a hold presents nothing")
+    check(cycle.isPaused, "settings change keeps the hold paused")
+    equal(cycle.holdDeadline, deadline, "settings change keeps the deadline")
+    close(cycle.used, 15 * 60, "settings change may shorten usage")
+    equal(cycle.tick(time.value, available: true), [], "shortened hold ticks without a reminder")
+    time.value.date += 31 * 60
+    check(cycle.expireTimedPause(time.value), "shortened hold still expires by date")
+    check(!cycle.awaitingNextCycle, "shortened hold expiry does not await")
+    equal(cycle.tick(time.value, available: true), [], "shortened hold expiry presents nothing")
+}
+do {
+    var (cycle, time) = makeCycle()
+    _ = cycle.startTimedPause(time.value, minutes: 60)
+    close(cycle.nextWake(after: time.value) ?? -1, 3600, "hold wake is the wall-clock distance")
+    time.value.date += 3599.5
+    time.advanceContinuous(100)
+    close(cycle.nextWake(after: time.value) ?? -1, 0.5, "hold wake follows the date, not continuous")
+    time.value.date += 0.5
+    check(cycle.nextWake(after: time.value) == nil, "hold wake is nil once the date has passed")
+
+    var (behind, behindTime) = makeCycle()
+    _ = behind.startTimedPause(behindTime.value, minutes: 60)
+    behindTime.advanceContinuous(7200)
+    close(behind.nextWake(after: behindTime.value) ?? -1, 3600, "continuous running past the deadline does not end the wake")
+    _ = behind.tick(behindTime.value, available: false)
+    check(behind.nextWake(after: behindTime.value) == nil, "unavailable screen arms no hold wake")
+
+    var (paused, pausedTime) = makeCycle()
+    paused.pause(pausedTime.value)
+    check(paused.nextWake(after: pausedTime.value) == nil, "ordinary pause has no wake")
+}
+do {
+    var (cycle, time) = makeCycle()
+    time.advanceAwake(seconds: 10 * 60)
+    _ = cycle.tick(time.value, available: true)
+    _ = cycle.startTimedPause(time.value, minutes: 1)
+    _ = cycle.tick(time.value, available: false)
+    time.advanceAsleep(seconds: 15 * 60)
+    equal(cycle.tick(time.value, available: false), [], "offscreen hold tick has no effects")
+    check(cycle.expireTimedPause(time.value), "hold expires while unavailable")
+    check(cycle.isPaused && !cycle.awaitingNextCycle, "offscreen expiry stays paused")
+    close(cycle.used, 10 * 60, "offscreen expiry keeps usage")
+    equal(cycle.tick(time.value, available: true), [], "return after a long offscreen hold has no effects")
+    check(cycle.isPaused, "a long offscreen gap during a hold does not reset the cycle")
+
+    var (back, backTime) = makeCycle()
+    _ = back.startTimedPause(backTime.value, minutes: 10)
+    backTime.value.date += 600
+    close(back.holdRemaining(reading: backTime.value) ?? -1, 0, "hold remaining clamps at the deadline")
+    backTime.value.date -= 300
+    close(back.holdRemaining(reading: backTime.value) ?? -1, 300, "clock backward extends a stored hold")
+    check(!back.expireTimedPause(backTime.value), "extended hold has not expired")
+    backTime.value.date += 301
+    check(back.expireTimedPause(backTime.value), "extended hold expires at the stored deadline")
+    backTime.value.date -= 1000
+    check(back.holdRemaining(reading: backTime.value) == nil, "clock backward cannot revive a cleared hold")
+}
+do {
+    var reading = ClockReading(awake: 0, continuous: 0, date: Date(timeIntervalSince1970: 0))
+    var cycle = BreakCycle(reading: reading)
+    var ledger = ScreenTimeLedger(reading: reading)
+    _ = ledger.tick(reading, available: true, isCounting: cycle.isObservedWorkEligible)
+    reading = ClockReading(awake: 37, continuous: 37, date: reading.date.addingTimeInterval(37))
+    _ = cycle.tick(reading, available: true)
+    close(cycle.used, 37, "ledger hold setup counts 37 seconds")
+    equal(cycle.startTimedPause(reading, minutes: 1), reading.date.addingTimeInterval(60), "ledger hold starts after 37 seconds of work")
+    equal(ledger.tick(reading, available: true, isCounting: cycle.isObservedWorkEligible).map(\.seconds), [37], "entering the hold settles the 37 seconds once")
+    equal(ledger.flush(reading: reading), [], "entering the hold leaves no remainder")
+    reading = ClockReading(awake: 37, continuous: 97, date: reading.date.addingTimeInterval(60))
+    equal(cycle.tick(reading, available: true), [], "hold adds no cycle effects")
+    close(cycle.used, 37, "hold adds no work to the cycle")
+    equal(ledger.tick(reading, available: true, isCounting: cycle.isObservedWorkEligible), [], "hold adds no screen time")
+    check(cycle.expireTimedPause(reading), "ledger hold expires")
+    equal(cycle.tick(reading, available: true), [], "expiry emits no reminder")
+    equal(ledger.tick(reading, available: true, isCounting: cycle.isObservedWorkEligible), [], "expiry adds no screen time")
+    equal(ledger.flush(reading: reading), [], "expiry leaves no remainder")
+    let resumeDate = reading.date
+    cycle.resume(reading)
+    equal(ledger.tick(reading, available: true, isCounting: cycle.isObservedWorkEligible), [], "continue reopens the ledger at the resume instant")
+    reading = ClockReading(awake: 60, continuous: 120, date: resumeDate.addingTimeInterval(23))
+    _ = cycle.tick(reading, available: true)
+    close(cycle.used, 60, "continue counts from the settled 37 seconds")
+    equal(ledger.tick(reading, available: true, isCounting: cycle.isObservedWorkEligible), [], "continue has not reached a full minute")
+    let tail = ledger.flush(reading: reading)
+    equal(tail.map(\.seconds), [23], "continue settles 23 new seconds")
+    equal(tail.map(\.startDate), [resumeDate], "continued seconds start at the resume instant")
+    let events = [ScreenTimeSlice(startDate: Date(timeIntervalSince1970: 0), seconds: 37)]
+        .map { HistoryEvent(occurredAt: $0.startDate, timeZoneIdentifier: "UTC", kind: .screenTime, screenSeconds: $0.seconds) }
+        + tail.map { HistoryEvent(occurredAt: $0.startDate, timeZoneIdentifier: "UTC", kind: .screenTime, screenSeconds: $0.seconds) }
+    check(events.allSatisfy { $0.kind == .screenTime }, "a hold and its expiry need no history kind beyond screen time")
+    let json = HistoryExporter.json(events: events, exportedAt: reading.date, timeZone: TimeZone(identifier: "UTC")!)
+    let object = try! JSONSerialization.jsonObject(with: json) as! [String: Any]
+    equal(object["schemaVersion"] as? Int, 1, "export json schema after a timed pause")
+}
+do {
+    var gate = PauseEndedPromptGate()
+    check(gate.claim(available: true) == nil, "pause-ended gate starts empty")
+    gate.recordExpiry()
+    equal(gate.state, .pending(1), "expiry creates the first pause-ended opportunity")
+    gate.recordExpiry()
+    equal(gate.state, .pending(1), "repeated expiry does not create a second opportunity")
+    check(gate.claim(available: false) == nil, "unavailable screen defers the pause-ended prompt")
+    equal(gate.claim(available: true), 1, "available screen claims the pause-ended opportunity")
+    check(gate.isClaimed(1), "claimed pause-ended opportunity accepts its identity")
+    check(gate.claim(available: true) == nil, "repeated claim returns nil")
+    gate.close(1)
+    check(!gate.isClaimed(1), "stay paused closes the opportunity")
+    equal(gate.state, .closed(1), "closed pause-ended opportunity keeps its id")
+    gate.recordExpiry()
+    equal(gate.state, .closed(1), "closed opportunity never reopens")
+    check(gate.claim(available: true) == nil, "closed opportunity cannot be reclaimed")
+    gate.clear()
+    equal(gate.state, .none, "clear resets the pause-ended gate")
+    gate.recordExpiry()
+    equal(gate.state, .pending(2), "the next expiry gets a new identity")
+    gate.close(1)
+    equal(gate.state, .pending(2), "stale close cannot end a newer opportunity")
+}
+do {
+    let center = InMemoryNotificationCenter()
+    var counter = 0
+    var book = NotificationRequestBook(center: center, makeIdentifierSuffix: { counter += 1; return "r\(counter)" })
+    check(NotificationRequestBook.hasManagedPrefix("spinesaver-break-x") && NotificationRequestBook.hasManagedPrefix("spinesaver-resume-x") && NotificationRequestBook.hasManagedPrefix("spinesaver-pause-ended-x"), "managed prefixes are the three request prefixes")
+    check(!NotificationRequestBook.hasManagedPrefix("other.app-1") && !NotificationRequestBook.hasManagedPrefix("spinesaver") && !NotificationRequestBook.hasManagedPrefix("spinesaver-break"), "prefix match requires the whole prefix")
+    check(book.willPresent(category: .work) && book.willPresent(category: .resume) && book.willPresent(category: .pauseEnded), "without a hold every category may present")
+    check(book.submitWork(sessionID: "s", generation: 1, title: "起来走一走", body: "b"), "work submit before a hold is accepted")
+    check(book.submitResume(sessionID: "s", generation: 1, opportunityID: "1", title: "t", body: "b"), "resume submit before a hold is accepted")
+    equal(center.added.map(\.identifier), ["spinesaver-break-r1", "spinesaver-resume-r2"], "identifiers carry their category prefix")
+    equal(center.added.map(\.category), [.work, .resume], "submissions carry their category")
+    equal(center.added[0].userInfo[NotificationRequestBook.sessionKey], AnyHashable("s"), "work submission carries the session")
+    equal(center.added[0].userInfo[NotificationRequestBook.generationKey], AnyHashable(1), "work submission carries the generation")
+    equal(center.added[1].userInfo[NotificationRequestBook.opportunityKey], AnyHashable("1"), "resume submission carries the opportunity id")
+    center.deliveredIdentifiers = ["spinesaver-break-r1", "spinesaver-resume-r2", "other.app-9"]
+    center.pendingIdentifiers = ["spinesaver-pause-ended-old", "spinesaver-break", "spinesaver", "com.apple.reminder"]
+    book.holdStarted()
+    equal(center.removedDeliveredIdentifiers, ["spinesaver-break-r1", "spinesaver-resume-r2"], "hold withdrawal removes delivered notifications by prefix")
+    equal(center.removedPendingIdentifiers, ["spinesaver-pause-ended-old"], "hold withdrawal removes pending notifications by prefix only")
+    equal(center.deliveredIdentifiers, ["other.app-9"], "foreign delivered notifications survive the hold")
+    equal(center.pendingIdentifiers, ["spinesaver-break", "spinesaver", "com.apple.reminder"], "unprefixed pending requests survive the hold")
+    check(!book.submitWork(sessionID: "s", generation: 2, title: "t", body: "b"), "a callback arriving after the hold started does not add the old work reminder")
+    check(!book.submitResume(sessionID: "s", generation: 2, opportunityID: "2", title: "t", body: "b"), "a callback arriving after the hold started does not add the resume prompt")
+    equal(center.added.count, 2, "refused submissions never reach the center")
+    check(!book.willPresent(category: .work) && !book.willPresent(category: .resume), "a hold suppresses work and resume banners")
+    check(book.willPresent(category: .pauseEnded), "a hold keeps the pause-ended banner")
+    book.holdEnded()
+    check(book.willPresent(category: .work) && book.willPresent(category: .resume), "banners return after the hold ends")
+    check(book.submitPauseEnded(sessionID: "s", generation: 3, opportunityID: "7", title: "暂停结束", body: "b"), "pause-ended submits once")
+    check(!book.submitPauseEnded(sessionID: "s", generation: 3, opportunityID: "7", title: "暂停结束", body: "b"), "a second screen-return call does not add a second pause-ended request")
+    equal(center.added.filter { $0.category == .pauseEnded }.map(\.identifier), ["spinesaver-pause-ended-r3"], "exactly one pause-ended request")
+    equal(center.added.last?.userInfo[NotificationRequestBook.opportunityKey], AnyHashable("7"), "pause-ended request carries the opportunity id")
+    check(book.submitPauseEnded(sessionID: "s", generation: 5, opportunityID: "8", title: "暂停结束", body: "b"), "a later expiry submits its own request")
+    check(book.submitWork(sessionID: "s", generation: 3, title: "t", body: "b"), "work submits again after the hold ends")
+    equal(center.added.count, 5, "the book adds exactly the accepted submissions")
 }
 
 if failures == 0 {

@@ -48,6 +48,9 @@ public struct BreakCycle {
     public private(set) var used: TimeInterval
     public private(set) var generation: Int
     public private(set) var awaitingNextCycle: Bool
+    /// Wall-clock end of a timed pause on the paused cycle. Nil for an ordinary
+    /// pause. Sleep counts down; screen-off and session switch do not freeze it.
+    public private(set) var holdDeadline: Date?
 
     private var lastAwake: TimeInterval
     private var lastContinuous: TimeInterval
@@ -85,10 +88,12 @@ public struct BreakCycle {
     }
 
     /// Restoring always starts paused: a relaunch never silently continues
-    /// accumulating time that the app could not observe.
+    /// accumulating time that the app could not observe. A timed pause comes
+    /// back only while its deadline is still ahead of the wall clock.
     public init(
         restoring config: BreakCycleConfiguration = .standard,
         used: TimeInterval,
+        holdDeadline: Date? = nil,
         reading: ClockReading,
         available: Bool = true
     ) {
@@ -96,6 +101,9 @@ public struct BreakCycle {
         self.used = min(max(0, used), config.workInterval)
         self.phase = .paused
         self.reminderPresented = false
+        if let holdDeadline, holdDeadline > reading.date {
+            self.holdDeadline = holdDeadline
+        }
     }
 
     public var percent: Int {
@@ -106,6 +114,12 @@ public struct BreakCycle {
 
     public var remaining: TimeInterval {
         max(0, config.workInterval - used)
+    }
+
+    /// Seconds left on the timed pause by wall clock: nil without a hold, 0 once
+    /// the deadline has passed but is not settled yet.
+    public func holdRemaining(reading: ClockReading) -> TimeInterval? {
+        holdDeadline.map { max(0, $0.timeIntervalSince(reading.date)) }
     }
 
     /// The rest duration frozen at the start of the current (or most recent) rest.
@@ -215,7 +229,7 @@ public struct BreakCycle {
     }
 
     public mutating func startRest(_ reading: ClockReading) {
-        guard !isResting else { return }
+        guard !isResting, holdDeadline == nil else { return }
         restPreviousPhase = normalizedPhaseForRest
         restPreviousUsed = used
         restPreviousReminderPresented = reminderPresented
@@ -265,6 +279,7 @@ public struct BreakCycle {
 
     public mutating func resume(_ reading: ClockReading) {
         guard isPaused else { return }
+        holdDeadline = nil
         if used >= config.workInterval - 0.0001 {
             used = config.workInterval
             phase = .due
@@ -275,6 +290,42 @@ public struct BreakCycle {
         awaitingNextCycle = false
         generation += 1
         reanchor(reading)
+    }
+
+    /// Starts or replaces a timed pause: a wall-clock deadline on the paused
+    /// cycle, not a phase and not a snooze. Returns nil — without mutating —
+    /// while resting or for minutes outside `timedPauseMinutesRange`. Usage is
+    /// kept; a due reminder or an accepted snooze is dropped by leaving that
+    /// phase; a rest-complete wait is cleared.
+    @discardableResult
+    public mutating func startTimedPause(_ reading: ClockReading, minutes: Int) -> Date? {
+        guard !isResting, SettingsValidation.timedPauseMinutesRange.contains(minutes) else { return nil }
+        phase = .paused
+        holdDeadline = reading.date.addingTimeInterval(TimeInterval(minutes) * 60)
+        awaitingNextCycle = false
+        reminderPresented = true
+        generation += 1
+        reanchor(reading)
+        return holdDeadline
+    }
+
+    /// Stay paused with no countdown. Memory only: the caller drops the stored
+    /// deadline in the same turn, or a relaunch would restore the countdown.
+    public mutating func clearTimedPause() {
+        guard holdDeadline != nil else { return }
+        holdDeadline = nil
+        generation += 1
+    }
+
+    /// The first callback at or after the deadline: clears it and stays paused.
+    /// It never emits a reminder and never waits for the next cycle; the caller
+    /// records one pause-ended opportunity and decides whether to show it.
+    @discardableResult
+    public mutating func expireTimedPause(_ reading: ClockReading) -> Bool {
+        guard let deadline = holdDeadline, reading.date >= deadline else { return false }
+        holdDeadline = nil
+        generation += 1
+        return true
     }
 
     /// Snoozes the due reminder by the configured default interval.
@@ -370,7 +421,8 @@ public struct BreakCycle {
     }
 
     /// Seconds until the next visible percentage change or deadline.
-    /// `nil` means no time-based wake-up is needed (paused/due/unavailable).
+    /// `nil` means no time-based wake-up is needed (due, ordinary pause,
+    /// unavailable screen). A timed pause wakes at its wall-clock deadline.
     public func nextWake(after reading: ClockReading) -> TimeInterval? {
         guard available else { return nil }
         switch phase {
@@ -388,8 +440,12 @@ public struct BreakCycle {
             return max(0.5, until - reading.continuous)
         case .resting:
             return min(1.0, max(0.5, restRemaining(reading: reading)))
-        case .due, .paused:
+        case .due:
             return nil
+        case .paused:
+            guard let deadline = holdDeadline else { return nil }
+            let left = deadline.timeIntervalSince(reading.date)
+            return left > 0 ? left : nil
         }
     }
 

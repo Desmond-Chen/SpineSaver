@@ -10,13 +10,40 @@ private final class ReminderPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
+/// The presentation surface AppModel drives. The app runs the mini panel; a
+/// headless QA entry substitutes a recorder that never builds a window.
 @MainActor
-final class ReminderPresenter {
+protocol ReminderPresenting: AnyObject {
+    var onStartRest: (() -> Void)? { get set }
+    var onSnooze: ((ReminderPresenter.WorkPromptToken, Int) -> Bool)? { get set }
+    var onResumeStart: ((ReminderPresenter.ResumePromptToken) -> Void)? { get set }
+    var onResumeLater: ((ReminderPresenter.ResumePromptToken) -> Void)? { get set }
+    var onPauseEndedStart: ((ReminderPresenter.PauseEndedPromptToken) -> Void)? { get set }
+    var onPauseEndedStay: ((ReminderPresenter.PauseEndedPromptToken) -> Void)? { get set }
+
+    func show(scene: ReminderScene, token: ReminderPresenter.WorkPromptToken)
+    func showResume(token: ReminderPresenter.ResumePromptToken)
+    func updateResumeToken(_ token: ReminderPresenter.ResumePromptToken)
+    func showPauseEnded(token: ReminderPresenter.PauseEndedPromptToken)
+    func updatePauseEndedToken(_ token: ReminderPresenter.PauseEndedPromptToken)
+    func dismiss()
+}
+
+@MainActor
+final class ReminderPresenter: ReminderPresenting {
     /// Identity a resume action carries back to AppModel: validated against
     /// the live session, current cycle generation and completion opportunity
     /// before any state change. Refreshed via updateResumeToken, which must
     /// never re-present the panel.
     struct ResumePromptToken: Equatable {
+        let sessionID: String
+        let generation: Int
+        let opportunityID: Int
+    }
+
+    /// Identity a pause-ended action carries back to AppModel: the live
+    /// session, the settled cycle generation and the expiry opportunity.
+    struct PauseEndedPromptToken: Equatable {
         let sessionID: String
         let generation: Int
         let opportunityID: Int
@@ -35,10 +62,13 @@ final class ReminderPresenter {
     var onSnooze: ((WorkPromptToken, Int) -> Bool)?
     var onResumeStart: ((ResumePromptToken) -> Void)?
     var onResumeLater: ((ResumePromptToken) -> Void)?
+    var onPauseEndedStart: ((PauseEndedPromptToken) -> Void)?
+    var onPauseEndedStay: ((PauseEndedPromptToken) -> Void)?
 
     private enum ContentKind: Equatable {
         case workReminder(ReminderScene, WorkPromptToken)
         case resume(ResumePromptToken)
+        case pauseEnded(PauseEndedPromptToken)
     }
 
     private var panel: NSPanel?
@@ -76,6 +106,19 @@ final class ReminderPresenter {
         guard let panel, case let .resume(current)? = displayedContent, current != token else { return }
         panel.contentView = makeContentView(for: .resume(token))
         displayedContent = .resume(token)
+    }
+
+    /// Presents the pause-ended panel bound to `token`, replacing any other
+    /// content; the three contents are mutually exclusive.
+    func showPauseEnded(token: PauseEndedPromptToken) {
+        present(.pauseEnded(token))
+    }
+
+    /// Same rule as updateResumeToken: rebind, never re-present.
+    func updatePauseEndedToken(_ token: PauseEndedPromptToken) {
+        guard let panel, case let .pauseEnded(current)? = displayedContent, current != token else { return }
+        panel.contentView = makeContentView(for: .pauseEnded(token))
+        displayedContent = .pauseEnded(token)
     }
 
     /// Hides only the currently displayed content; the content binding is
@@ -140,6 +183,13 @@ final class ReminderPresenter {
                 token: token,
                 onStart: { [weak self] in self?.onResumeStart?($0) },
                 onLater: { [weak self] in self?.onResumeLater?($0) }
+            )
+            return NSHostingView(rootView: view)
+        case .pauseEnded(let token):
+            let view = PauseEndedPromptView(
+                token: token,
+                onContinue: { [weak self] in self?.onPauseEndedStart?($0) },
+                onStay: { [weak self] in self?.onPauseEndedStay?($0) }
             )
             return NSHostingView(rootView: view)
         }
@@ -355,5 +405,52 @@ struct ResumePromptView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("SpineSaver 恢复提示")
+    }
+}
+
+struct PauseEndedPromptView: View {
+    let token: ReminderPresenter.PauseEndedPromptToken
+    let onContinue: (ReminderPresenter.PauseEndedPromptToken) -> Void
+    let onStay: (ReminderPresenter.PauseEndedPromptToken) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 14) {
+                Image(systemName: "pause.circle.fill")
+                    .font(.largeTitle)
+                    .foregroundStyle(.tint)
+                Text(PauseEndedCopy.title)
+                    .font(.largeTitle.bold())
+            }
+
+            Text(PauseEndedCopy.body)
+                .font(.title3)
+                .foregroundStyle(.secondary)
+
+            Text("继续后从暂停前的进度接着累计；保持暂停不会开始计时。")
+                .font(.body)
+                .foregroundStyle(.secondary)
+
+            Spacer(minLength: 0)
+
+            HStack(spacing: 12) {
+                Button("继续计时", action: { onContinue(token) })
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .keyboardShortcut(.defaultAction)
+                Button("保持暂停", action: { onStay(token) })
+                    .controlSize(.large)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(ReminderLayout.padding)
+        .frame(width: ReminderLayout.width, height: ReminderLayout.height, alignment: .topLeading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: ReminderLayout.cornerRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: ReminderLayout.cornerRadius, style: .continuous)
+                .strokeBorder(.white.opacity(0.18), lineWidth: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("SpineSaver 暂停结束提示")
     }
 }
