@@ -415,11 +415,38 @@ do {
     equal(MenuBarText.label(phase: .counting, percent: 75, restRemaining: 0, awaitingNextCycle: false), "● 75%", "work menu label")
     equal(MenuBarText.label(phase: .resting(startedAt: 0), percent: 0, restRemaining: 97, awaitingNextCycle: false), "☕ 01:37", "rest menu label")
     equal(MenuBarText.label(phase: .paused, percent: 0, restRemaining: 0, awaitingNextCycle: true), "▶ 开始", "awaiting menu label")
-    equal(MenuBarText.label(phase: .paused, percent: 0, restRemaining: 0, awaitingNextCycle: false), "● 0%", "ordinary pause menu label")
+    equal(MenuBarText.label(phase: .paused, percent: 0, restRemaining: 0, awaitingNextCycle: false), "⏸", "ordinary pause menu label")
     equal(MenuBarText.label(phase: .counting, percent: 0, restRemaining: 0, awaitingNextCycle: false), "● 0%", "work zero-percent menu label")
     equal(MenuBarText.label(phase: .resting(startedAt: 0), percent: 0, restRemaining: 97, awaitingNextCycle: false), "☕ 01:37", "rest countdown menu label")
+    equal(MenuBarText.label(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false), "⏸", "paused forty percent is the pause glyph, not the counting glyph")
+    equal(MenuBarText.label(phase: .due, percent: 100, restRemaining: 0, awaitingNextCycle: false), "● 100%", "due menu label")
+    equal(MenuBarText.label(phase: .snoozed(until: 10), percent: 80, restRemaining: 0, awaitingNextCycle: false), "● 80%", "snoozed menu label")
+    check(MenuBarText.label(phase: .counting, percent: 0, restRemaining: 0, awaitingNextCycle: false).contains("●"), "counting menu label keeps the counting glyph")
+    check(!MenuBarText.label(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false).contains("%"), "ordinary pause menu label has no percent")
+    equal(MenuBarText.label(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: 90), "⏸ 01:30", "timed pause menu label")
+    equal(MenuBarText.label(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: 180 * 60), "⏸ 180:00", "timed pause menu label keeps minutes over ninety-nine")
+    equal(MenuBarText.label(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: 0), "⏸", "expired hold is ordinary pause menu label")
+    equal(MenuBarText.label(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: nil), "⏸", "nil hold is ordinary pause menu label")
+    equal(MenuBarText.label(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: true, holdRemaining: 90), "▶ 开始", "awaiting menu label ignores hold")
     check(MenuBarText.accessibilityLabel(phase: .resting(startedAt: 0), percent: 0, restRemaining: 97, awaitingNextCycle: false).contains("休息中"), "rest accessibility label")
     check(MenuBarText.accessibilityLabel(phase: .paused, percent: 0, restRemaining: 0, awaitingNextCycle: true).contains("待开始新一轮"), "awaiting accessibility label")
+    equal(MenuBarText.accessibilityLabel(phase: .counting, percent: 75, restRemaining: 0, awaitingNextCycle: false), "SpineSaver 工作中，本轮进度 75%", "work accessibility label")
+    equal(MenuBarText.accessibilityLabel(phase: .due, percent: 100, restRemaining: 0, awaitingNextCycle: false), "SpineSaver 已到点，本轮进度 100%", "due accessibility label")
+    equal(MenuBarText.accessibilityLabel(phase: .snoozed(until: 10), percent: 80, restRemaining: 0, awaitingNextCycle: false), "SpineSaver 已推迟，本轮进度 80%", "snoozed accessibility label")
+    equal(MenuBarText.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false), "SpineSaver 已暂停，未在计时", "ordinary pause accessibility label")
+    equal(MenuBarText.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: 90), "SpineSaver 暂停倒计时中，剩余 1 分 30 秒", "timed pause accessibility label")
+    equal(MenuBarText.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: 0), "SpineSaver 已暂停，未在计时", "expired hold accessibility label is ordinary pause")
+    equal(MenuBarText.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: true, holdRemaining: 90), "SpineSaver 休息倒计时已结束，待开始新一轮", "awaiting accessibility label ignores hold")
+    let holds: [TimeInterval?] = [nil, 0, 90]
+    for glyph in ["⏸", "●", "☕", "▶"] {
+        for hold in holds {
+            check(!MenuBarText.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: hold).contains(glyph), "paused accessibility label has no \(glyph) glyph (hold \(String(describing: hold)))")
+        }
+        check(!MenuBarText.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: true, holdRemaining: 90).contains(glyph), "awaiting accessibility label has no \(glyph) glyph")
+    }
+    for hold in holds {
+        check(!MenuBarText.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: hold).contains("%"), "paused accessibility label has no percent (hold \(String(describing: hold)))")
+    }
 }
 
 // 24. Settings validation.
