@@ -6,7 +6,16 @@ import SpineSaverCore
 @MainActor
 final class AppModel: ObservableObject {
     @Published private(set) var cycle: BreakCycle {
-        didSet { menuSnoozeEditor.invalidate(unless: workPromptToken) }
+        didSet {
+            menuSnoozeEditor.invalidate(unless: workPromptToken)
+            menuTimedPauseEditor.closeIfIneligible(
+                TimedPausePanel.controls(
+                    phase: cycle.phase,
+                    awaitingNextCycle: cycle.awaitingNextCycle,
+                    holdRemaining: cycle.holdRemaining(reading: time.reading())
+                )
+            )
+        }
     }
     @Published private(set) var settings: AppSettings
     @Published private(set) var settingsError: String?
@@ -17,6 +26,7 @@ final class AppModel: ObservableObject {
 
     var onOpenSettings: (() -> Void)?
     let menuSnoozeEditor = SnoozeEditorModel()
+    let menuTimedPauseEditor = TimedPauseEditorModel()
 
     private let time: TimeProvider
     private let store: PreferencesStoring
@@ -243,6 +253,7 @@ final class AppModel: ObservableObject {
 
     /// Seconds left on the timed pause by wall clock; nil for an ordinary pause.
     var holdRemaining: TimeInterval? { cycle.holdRemaining(reading: time.reading()) }
+    var restRemaining: TimeInterval { cycle.restRemaining(reading: time.reading()) }
     var hasTimedPause: Bool { cycle.holdDeadline != nil }
     var pauseEndedOpportunity: PauseEndedPromptGate.State { pauseEndedGate.state }
     var hasArmedTimer: Bool { timer != nil }
@@ -388,9 +399,20 @@ final class AppModel: ObservableObject {
     /// and records no history event.
     @discardableResult
     func startTimedPause(minutes: Int) -> Bool {
+        startTimedPause(seconds: TimeInterval(minutes) * 60)
+    }
+
+    /// QA-only sub-minute hold for the expiry-prompt scenario. A normal launch
+    /// never reaches it; the product entry is `startTimedPause(minutes:)`.
+    @discardableResult
+    func startTimedPauseForQA(seconds: TimeInterval) -> Bool {
+        startTimedPause(seconds: seconds)
+    }
+
+    private func startTimedPause(seconds: TimeInterval) -> Bool {
         var deadline: Date?
         mutateCycle { cycle, reading in
-            deadline = cycle.startTimedPause(reading, minutes: minutes)
+            deadline = cycle.startTimedPause(reading, seconds: seconds)
         }
         guard let deadline else { return false }
         persistUsage(force: true)
@@ -1005,6 +1027,8 @@ enum QAEnvironment {
     static var restSeconds: TimeInterval? { seconds("SPINESAVER_QA_REST_SECONDS") }
     static var historyPath: URL? { env["SPINESAVER_QA_HISTORY_PATH"].map { URL(fileURLWithPath: $0) } }
     static var openSettings: Bool { env["SPINESAVER_QA_OPEN_SETTINGS"] == "1" }
+    static var openPanel: Bool { env["SPINESAVER_QA_OPEN_PANEL"] == "1" }
+    static var holdSeconds: TimeInterval? { seconds("SPINESAVER_QA_HOLD_SECONDS") }
     static var openHistory: Bool { env["SPINESAVER_QA_OPEN_HISTORY"] == "1" }
     static var showReminder: Bool { env["SPINESAVER_QA_SHOW_REMINDER"] == "1" }
     static var fakeNotifications: Bool { env["SPINESAVER_QA_FAKE_NOTIFICATIONS"] == "1" }

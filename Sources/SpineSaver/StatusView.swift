@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SpineSaverCore
 
 struct MenuBarLabel: View {
     @ObservedObject var model: AppModel
@@ -14,6 +15,7 @@ struct MenuBarLabel: View {
 struct StatusView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var snoozeEditor: SnoozeEditorModel
+    @ObservedObject var timedPauseEditor: TimedPauseEditorModel
     let onOpenSettings: () -> Void
     let onOpenHistory: () -> Void
 
@@ -30,6 +32,10 @@ struct StatusView: View {
 
             ProgressView(value: Double(model.percent), total: 100)
                 .tint(model.isDue ? .orange : .accentColor)
+
+            Text(TimedPausePanel.progressText(percent: model.percent))
+                .font(.system(.callout, design: .monospaced))
+                .accessibilityLabel(TimedPausePanel.progressText(percent: model.percent))
 
             Text(model.detailText)
                 .font(.caption)
@@ -68,6 +74,24 @@ struct StatusView: View {
         .frame(width: 330, alignment: .leading)
     }
 
+    private var controls: TimedPausePanel.Controls {
+        TimedPausePanel.controls(
+            phase: model.cycle.phase,
+            awaitingNextCycle: model.isAwaitingNextCycle,
+            holdRemaining: model.holdRemaining
+        )
+    }
+
+    private var panelAccessibilityLabel: String {
+        TimedPausePanel.accessibilityLabel(
+            phase: model.cycle.phase,
+            percent: model.percent,
+            restRemaining: model.restRemaining,
+            awaitingNextCycle: model.isAwaitingNextCycle,
+            holdRemaining: model.holdRemaining
+        )
+    }
+
     @ViewBuilder
     private var actions: some View {
         if model.isResting {
@@ -77,16 +101,7 @@ struct StatusView: View {
                 Button("取消休息") { model.cancelRest() }
             }
         } else if model.isPaused {
-            if model.isAwaitingNextCycle {
-                Button("开始新一轮") { model.resume() }
-                    .buttonStyle(.borderedProminent)
-            } else {
-                HStack(spacing: 8) {
-                    Button("继续计时") { model.resume() }
-                        .buttonStyle(.borderedProminent)
-                    Button("现在开始休息") { model.startRest() }
-                }
-            }
+            pausedActions
         } else if model.isDue {
             VStack(alignment: .leading, spacing: 8) {
                 if snoozeEditor.isShown {
@@ -111,15 +126,64 @@ struct StatusView: View {
                     }
                 }
             }
-            Button("暂停计时") { model.pause() }
-                .buttonStyle(.borderless)
-                .font(.caption)
+            HStack(spacing: 8) {
+                Button("暂停计时") { model.pause() }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                if controls.entry {
+                    entryButton
+                }
+            }
         } else {
             HStack(spacing: 8) {
                 Button("现在开始休息") { model.startRest() }
                 Button("暂停计时") { model.pause() }
+                if controls.entry {
+                    entryButton
+                }
             }
         }
+    }
+
+    @ViewBuilder
+    private var pausedActions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let remaining = controls.holdRemainingText {
+                Text("\(TimedPausePanel.holdCountdownTitle) \(remaining)")
+                    .font(.system(.title3, design: .monospaced).weight(.semibold))
+                    .accessibilityLabel(panelAccessibilityLabel)
+            }
+            HStack(spacing: 8) {
+                if controls.startNextCycle {
+                    Button(TimedPausePanel.startNextCycleTitle) { model.resume() }
+                        .buttonStyle(.borderedProminent)
+                }
+                if controls.resume {
+                    Button(TimedPausePanel.continueTitle) { model.resume() }
+                        .buttonStyle(.borderedProminent)
+                }
+                if controls.startRest {
+                    Button(TimedPausePanel.startRestTitle) { model.startRest() }
+                }
+                if controls.stayPaused {
+                    Button(TimedPausePanel.stayPausedTitle) { model.cancelTimedPause() }
+                }
+                if controls.entry, !timedPauseEditor.isShown {
+                    entryButton
+                }
+            }
+            if controls.editor || (controls.entry && timedPauseEditor.isShown) {
+                TimedPauseEditorView(
+                    editor: timedPauseEditor,
+                    submit: submitTimedPause,
+                    showsCancel: controls.entry
+                )
+            }
+        }
+    }
+
+    private var entryButton: some View {
+        Button(TimedPausePanel.entryTitle, action: timedPauseEditor.open)
     }
 
     func openCustomSnooze() {
@@ -131,5 +195,9 @@ struct StatusView: View {
         let accepted = model.snooze(minutes: minutes, sourceToken: sourceToken)
         snoozeEditor.staleHint = accepted ? nil : "本轮提醒已变化，未推迟。"
         return accepted
+    }
+
+    func submitTimedPause(_ minutes: Int) -> Bool {
+        model.startTimedPause(minutes: minutes)
     }
 }

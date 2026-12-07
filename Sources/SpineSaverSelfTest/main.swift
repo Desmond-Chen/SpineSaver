@@ -1350,6 +1350,157 @@ do {
     equal(center.added.count, 5, "the book adds exactly the accepted submissions")
 }
 
+// 45. Pause-duration panel rules (plan todo 4).
+do {
+    equal(TimedPausePanel.presets, [15, 30, 60, 90], "panel presets are 15, 30, 60 and 90 minutes")
+    equal(TimedPausePanel.entryTitle, "暂停一段时间…", "panel entry title")
+    equal(TimedPausePanel.stayPausedTitle, "改为一直暂停", "panel stay-paused title")
+    equal(TimedPausePanel.continueTitle, "继续计时", "panel continue title")
+    equal(TimedPausePanel.startRestTitle, "现在开始休息", "panel start-rest title")
+    equal(TimedPausePanel.startNextCycleTitle, "开始新一轮", "panel start-next-cycle title")
+    equal(TimedPausePanel.customPlaceholder, "1–180", "panel custom field placeholder")
+    equal(TimedPausePanel.invalidMessage, "请输入 1 到 180 的整数", "panel custom field error text")
+
+    let resting = TimedPausePanel.controls(phase: .resting(startedAt: 0), awaitingNextCycle: false, holdRemaining: nil)
+    check(
+        !resting.entry && !resting.editor && !resting.stayPaused && !resting.resume
+            && !resting.startRest && !resting.startNextCycle && resting.holdRemainingText == nil,
+        "resting panel has no timed-pause control"
+    )
+
+    for phase in [BreakPhase.counting, .due, .snoozed(until: 10)] {
+        let work = TimedPausePanel.controls(phase: phase, awaitingNextCycle: false, holdRemaining: nil)
+        check(
+            work.entry && !work.editor && !work.stayPaused && !work.resume
+                && !work.startRest && !work.startNextCycle && work.holdRemainingText == nil,
+            "work panel adds the timed-pause entry beside the pause control"
+        )
+    }
+
+    let ordinary = TimedPausePanel.controls(phase: .paused, awaitingNextCycle: false, holdRemaining: nil)
+    check(
+        ordinary.entry && ordinary.resume && ordinary.startRest && !ordinary.editor
+            && !ordinary.stayPaused && !ordinary.startNextCycle && ordinary.holdRemainingText == nil,
+        "ordinary pause panel keeps continue and start-rest and adds the entry"
+    )
+
+    let awaiting = TimedPausePanel.controls(phase: .paused, awaitingNextCycle: true, holdRemaining: nil)
+    check(
+        awaiting.entry && awaiting.startNextCycle && !awaiting.resume && !awaiting.startRest
+            && !awaiting.editor && !awaiting.stayPaused && awaiting.holdRemainingText == nil,
+        "awaiting-next panel keeps start-next-cycle and adds the entry"
+    )
+
+    let hold = TimedPausePanel.controls(phase: .paused, awaitingNextCycle: false, holdRemaining: 90)
+    check(
+        hold.editor && hold.stayPaused && hold.resume && !hold.startRest && !hold.entry
+            && !hold.startNextCycle,
+        "active hold panel shows presets, stay-paused and continue and hides start-rest"
+    )
+    equal(hold.holdRemainingText, "01:30", "active hold panel shows the remaining MM:SS")
+    equal(
+        TimedPausePanel.controls(phase: .paused, awaitingNextCycle: false, holdRemaining: 180 * 60).holdRemainingText,
+        "180:00",
+        "active hold panel keeps minutes over ninety-nine"
+    )
+    let expired = TimedPausePanel.controls(phase: .paused, awaitingNextCycle: false, holdRemaining: 0)
+    check(
+        expired.entry && expired.startRest && expired.resume && !expired.editor
+            && !expired.stayPaused && expired.holdRemainingText == nil,
+        "expired hold panel is the ordinary pause panel"
+    )
+    let awaitingHold = TimedPausePanel.controls(phase: .paused, awaitingNextCycle: true, holdRemaining: 90)
+    check(
+        awaitingHold.entry && awaitingHold.startNextCycle && !awaitingHold.editor
+            && awaitingHold.holdRemainingText == nil,
+        "awaiting-next panel ignores a hold"
+    )
+
+    equal(TimedPausePanel.progressText(percent: 40), "本轮进度 40%", "panel progress line")
+    equal(TimedPausePanel.progressText(percent: 0), "本轮进度 0%", "panel progress line at zero")
+    equal(TimedPausePanel.progressText(percent: 140), "本轮进度 100%", "panel progress line clamps")
+    check(
+        !MenuBarText.label(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false).contains("%"),
+        "menu-bar label for that same paused state has no percent"
+    )
+
+    equal(TimedPausePanel.parseCustomMinutes(" 0180 "), 180, "panel custom field accepts a padded 180")
+    equal(TimedPausePanel.parseCustomMinutes("15"), 15, "panel custom field accepts 15")
+    for text in ["181", "0", "-5", "+5", "1.5", "１", "180分钟", "", " "] {
+        check(TimedPausePanel.parseCustomMinutes(text) == nil, "panel custom field rejects \(text.prefix(8))")
+    }
+
+    equal(
+        TimedPausePanel.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: 90),
+        "SpineSaver 暂停倒计时中，剩余 1 分 30 秒",
+        "hold accessibility label"
+    )
+    equal(
+        TimedPausePanel.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: false, holdRemaining: nil),
+        "SpineSaver 已暂停，未在计时",
+        "ordinary pause accessibility label"
+    )
+    equal(
+        TimedPausePanel.accessibilityLabel(phase: .paused, percent: 40, restRemaining: 0, awaitingNextCycle: true, holdRemaining: nil),
+        "SpineSaver 休息倒计时已结束，待开始新一轮",
+        "awaiting-next accessibility label"
+    )
+}
+do {
+    var (cycle, time) = makeCycle()
+    time.advanceAwake(seconds: 10 * 60)
+    _ = cycle.tick(time.value, available: true)
+    equal(TimedPausePanel.progressText(percent: cycle.percent), "本轮进度 22%", "panel progress line on a cycle with a non-zero percent")
+    cycle.pause(time.value)
+    var controls = TimedPausePanel.controls(
+        phase: cycle.phase,
+        awaitingNextCycle: cycle.awaitingNextCycle,
+        holdRemaining: cycle.holdRemaining(reading: time.value)
+    )
+    check(controls.entry && controls.startRest && controls.resume && !controls.editor, "paused cycle panel offers the entry")
+
+    for minutes in TimedPausePanel.presets {
+        let deadline = cycle.startTimedPause(time.value, minutes: minutes)
+        equal(deadline, time.value.date.addingTimeInterval(TimeInterval(minutes) * 60), "preset \(minutes) starts a hold of \(minutes) minutes")
+        controls = TimedPausePanel.controls(
+            phase: cycle.phase,
+            awaitingNextCycle: cycle.awaitingNextCycle,
+            holdRemaining: cycle.holdRemaining(reading: time.value)
+        )
+        check(!controls.startRest && controls.editor && controls.stayPaused && controls.resume, "preset \(minutes) hold panel hides start-rest")
+    }
+    equal(controls.holdRemainingText, "90:00", "preset hold panel shows its own countdown")
+
+    time.advanceAsleep(seconds: 89 * 60 + 30)
+    equal(
+        TimedPausePanel.controls(
+            phase: cycle.phase,
+            awaitingNextCycle: cycle.awaitingNextCycle,
+            holdRemaining: cycle.holdRemaining(reading: time.value)
+        ).holdRemainingText,
+        "00:30",
+        "hold panel countdown follows the wall clock across machine sleep"
+    )
+    time.advanceAsleep(seconds: 30)
+    check(cycle.expireTimedPause(time.value), "preset hold expires at the wall-clock deadline")
+    controls = TimedPausePanel.controls(
+        phase: cycle.phase,
+        awaitingNextCycle: cycle.awaitingNextCycle,
+        holdRemaining: cycle.holdRemaining(reading: time.value)
+    )
+    check(
+        controls.entry && controls.startRest && controls.resume && !controls.editor && !controls.stayPaused,
+        "expired preset hold returns to the ordinary pause panel"
+    )
+    equal(TimedPausePanel.progressText(percent: cycle.percent), "本轮进度 22%", "panel progress line survives the hold")
+
+    let first = cycle.startTimedPause(time.value, minutes: 15)
+    time.advanceAsleep(seconds: 60)
+    let second = cycle.startTimedPause(time.value, minutes: 15)
+    equal(second, time.value.date.addingTimeInterval(15 * 60), "replacing a hold recomputes from the confirm instant")
+    check(first != second, "replacing a hold moves the deadline")
+}
+
 if failures == 0 {
     print("SELFTEST PASSED (\(checks) checks)")
     exit(0)

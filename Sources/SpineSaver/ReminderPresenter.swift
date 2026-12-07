@@ -209,24 +209,13 @@ final class ReminderPresenter: ReminderPresenting {
             // `makeKey()` never activates the app, so the panel takes the
             // keyboard without pulling the user out of what they were typing in.
             panel.makeKey()
-            if let field = self.firstEditableTextField(in: panel.contentView) {
+            if let field = panel.contentView?.firstEditableTextField() {
                 panel.makeFirstResponder(field)
             } else if attempt == 0 {
                 // The hosting view can lag one main-queue turn behind the state.
                 self.focusSnoozeField(attempt: 1)
             }
         }
-    }
-
-    /// Depth-first lookup of the draft field: AppKit offers no lookup by type,
-    /// and SwiftUI nests its editable field inside hosting containers.
-    private func firstEditableTextField(in view: NSView?) -> NSTextField? {
-        guard let view else { return nil }
-        if let field = view as? NSTextField, field.isEditable { return field }
-        for subview in view.subviews {
-            if let field = firstEditableTextField(in: subview) { return field }
-        }
-        return nil
     }
 
     /// Hands the keyboard back to the app the user came from while keeping the

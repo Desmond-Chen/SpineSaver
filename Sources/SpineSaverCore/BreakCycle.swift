@@ -299,9 +299,17 @@ public struct BreakCycle {
     /// phase; a rest-complete wait is cleared.
     @discardableResult
     public mutating func startTimedPause(_ reading: ClockReading, minutes: Int) -> Date? {
-        guard !isResting, SettingsValidation.timedPauseMinutesRange.contains(minutes) else { return nil }
+        guard SettingsValidation.timedPauseMinutesRange.contains(minutes) else { return nil }
+        return startTimedPause(reading, seconds: TimeInterval(minutes) * 60)
+    }
+
+    /// The same hold by an exact wall-clock duration. Only the QA-only
+    /// sub-minute hold uses it; the product entry is the minutes overload.
+    @discardableResult
+    public mutating func startTimedPause(_ reading: ClockReading, seconds: TimeInterval) -> Date? {
+        guard !isResting, seconds > 0 else { return nil }
         phase = .paused
-        holdDeadline = reading.date.addingTimeInterval(TimeInterval(minutes) * 60)
+        holdDeadline = reading.date.addingTimeInterval(seconds)
         awaitingNextCycle = false
         reminderPresented = true
         generation += 1

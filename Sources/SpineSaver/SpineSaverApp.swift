@@ -10,6 +10,7 @@ struct SpineSaverApp: App {
             StatusView(
                 model: appDelegate.model,
                 snoozeEditor: appDelegate.model.menuSnoozeEditor,
+                timedPauseEditor: appDelegate.model.menuTimedPauseEditor,
                 onOpenSettings: { appDelegate.openSettings() },
                 onOpenHistory: { appDelegate.openHistory() }
             )
@@ -28,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onOpenHistory: { [weak self] in self?.openHistory() }
     )
     private lazy var historyController = HistoryWindowController(model: model)
+    private lazy var qaPanelController = QAPanelWindowController(model: model)
 
     override init() {
         HeadlessQAEntries.runIfRequested()
@@ -44,6 +46,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if QAEnvironment.openSettings { openSettings() }
         if QAEnvironment.openHistory { openHistory() }
         if QAEnvironment.showReminder { model.showReminderForQA() }
+        if let seconds = QAEnvironment.holdSeconds { model.startTimedPauseForQA(seconds: seconds) }
+        if QAEnvironment.openPanel { qaPanelController.show() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
